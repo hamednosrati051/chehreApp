@@ -78,7 +78,7 @@ def main():
         check("downloaded content", f.read() == b"fake-image-bytes")
     check("requests.get called 3 times", len(calls) == 3, f"got {len(calls)}")
     check("backoffs are 2s then 5s", sleeps == [2, 5], f"got {sleeps}")
-    check("timeout is 20 on every call", all(t == 20 for t in calls), f"got {calls}")
+    check("timeout is 30 on every call", all(t == 30 for t in calls), f"got {calls}")
     check("png extension preserved", path.endswith(".png"), path)
 
     # --- ۲) هر سه تلاش ناموفق → خطا بالا می‌آید ---
@@ -136,7 +136,7 @@ def main():
     # --- ۴) ثابت‌ها ---
     check("DOWNLOAD_ATTEMPTS is 3", DOWNLOAD_ATTEMPTS == 3)
     check("DOWNLOAD_BACKOFFS is (2, 5)", DOWNLOAD_BACKOFFS == (2, 5))
-    check("DOWNLOAD_TIMEOUT is 20", DOWNLOAD_TIMEOUT == 20)
+    check("DOWNLOAD_TIMEOUT is 30", DOWNLOAD_TIMEOUT == 30)
 
     for p in _TMP_FILES:
         try:
