@@ -254,6 +254,8 @@
     <form class="grid" onsubmit="applyPuFilter(event)">
       <select id="pu-status"><option value="">همه وضعیت‌ها</option><option value="pending">در انتظار</option><option value="verified">تأییدشده</option><option value="consumed">مصرف‌شده</option></select>
       <input id="pu-mobile" placeholder="موبایل">
+      <input id="pu-user-id" placeholder="آیدی کاربر">
+      <input id="pu-token" placeholder="توکن بازار">
       <label>از تاریخ: <input id="pu-from" type="text" inputmode="numeric" dir="ltr" placeholder="1405/09/01" onclick="openJcal(this)"></label>
       <label>تا تاریخ: <input id="pu-to" type="text" inputmode="numeric" dir="ltr" placeholder="1405/09/01" onclick="openJcal(this)"></label>
       <button>اعمال فیلتر</button>
@@ -806,7 +808,7 @@ let puPageNo = 1;
 function puPage(n){ if(n < 1) return; puPageNo = n; loadPurchases(); }
 function applyPuFilter(e){ e.preventDefault(); puPageNo = 1; loadPurchases(); }
 const purchaseFa = {pending: 'در انتظار', verified: 'تأییدشده', consumed: 'مصرف‌شده', failed: 'ناموفق'};
-async function loadPurchases(){ const q = new URLSearchParams({status: $('pu-status').value, mobile: $('pu-mobile').value.trim(), date_from: jalaliInputToGregorian($('pu-from').value), date_to: jalaliInputToGregorian($('pu-to').value), page: puPageNo});
+async function loadPurchases(){ const q = new URLSearchParams({status: $('pu-status').value, mobile: $('pu-mobile').value.trim(), user_id: $('pu-user-id').value.trim(), token: $('pu-token').value.trim(), date_from: jalaliInputToGregorian($('pu-from').value), date_to: jalaliInputToGregorian($('pu-to').value), page: puPageNo});
   const res = await api('/admin/purchases?' + q);
   $('pu-total').innerHTML = res.totals ? `مجموع ${res.totals.count} پرداخت | ${(res.totals.amount_irr || 0).toLocaleString('fa-IR')} ریال` : '';
   $('pu-list').innerHTML = res.items.length ? `<table><tr><th></th><th>id</th><th>کاربر</th><th>موبایل</th><th>پک</th><th>سکه</th><th>مبلغ (ریال)</th><th>وضعیت</th><th>درگاه</th><th>توکن</th><th>توکن بازار</th><th>تاریخ</th><th></th></tr>` +

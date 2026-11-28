@@ -3735,7 +3735,6 @@ def admin_get_user(user_id):
     ledger = (
         AppCoinLedger.query.filter_by(user_id=u.id)
         .order_by(AppCoinLedger.id.desc())
-        .limit(20)
         .all()
     )
     gallery = (
@@ -3998,6 +3997,23 @@ def admin_list_purchases():
             ).filter(AppUser.mobile.like(f"%{digits}%"))
         else:
             query = query.filter(False)
+    user_id = (request.args.get("user_id") or "").strip()
+    if user_id:
+        try:
+            # filter() صریح، نه filter_by: اگر فیلتر موبایل join زده
+            # باشد، filter_by روی فضای app_users می‌افتد و خطا می‌دهد.
+            query = query.filter(AppPurchase.user_id == int(user_id))
+        except ValueError:
+            query = query.filter(False)
+    token = (request.args.get("token") or "").strip()
+    if token:
+        like = f"%{token}%"
+        query = query.filter(
+            or_(
+                AppPurchase.bazaar_purchase_token.like(like),
+                AppPurchase.zibal_track_id.like(like),
+            )
+        )
     for arg, col in (("date_from", None), ("date_to", None)):
         val = request.args.get(arg)
         if val:
