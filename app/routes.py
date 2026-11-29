@@ -1,0 +1,4802 @@
+"""روت‌های API اپ: auth / محتوا / تولید / سکه / گالری."""
+
+import datetime
+import os
+import random
+from functools import wraps
+
+import jwt
+from flask import Blueprint, current_app, g, jsonify, request
+from sqlalchemy import func, or_
+from werkzeug.security import check_password_hash, generate_password_hash
+from werkzeug.utils import secure_filename
+
+from .extensions import db
+from .models import (
+    AppAdminUser,
+    AppAnnouncement,
+    AppCategory,
+    AppDeviceToken,
+    AppCoinLedger,
+    AppCoinPack,
+    AppFavorite,
+    AppFreshOverride,
+    AppGallery,
+    AppGeneration,
+    AppImageLike,
+    AppImageReport,
+    AppModel,
+    AppOtpCode,
+    AppPricing,
+    AppPurchase,
+    AppSetting,
+    AppSinger,
+    AppTicket,
+    AppTicketMessage,
+    AppTrend,
+    AppTrendWorld,
+    AppUser,
+    AppVerifyAttempt,
+    AppWorld,
+)
+from .services import bale as bale_svc
+from .services import bazaar as bazaar_svc
+from .services import coins as coins_svc
+from .services import fcm as fcm_svc
+from .services import myket as myket_svc
+from .services import sms as sms_svc
+from .services import zibal as zibal_svc
+
+auth_bp = Blueprint("auth", __name__)
+content_bp = Blueprint("content", __name__)
+generations_bp = Blueprint("generations", __name__)
+coins_bp = Blueprint("coins", __name__)
+gallery_bp = Blueprint("gallery", __name__)
+uploads_bp = Blueprint("uploads", __name__)
+tickets_bp = Blueprint("tickets", __name__)
+admin_bp = Blueprint("admin", __name__)
+
+OTP_TTL_MINUTES = 2
+OTP_MAX_PER_HOUR = 5
+TOKEN_DAYS = 30
+DEFAULT_IMAGE_COINS = 10
+
+_FA_DIGITS = str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹")
+
+
+def _fa_dt(dt):
+    """UTC naive -> شمسی + ساعت تهران (HH:MM)، ارقام فارسی.
+
+    فقط برای نمایش است؛ مقدار ذخیره‌شده همان UTC می‌ماند. اگر jdatetime
+    نصب نباشد یا تبدیل خطا بدهد، همان ISO برمی‌گردد تا endpoint نخوابد.
+    """
+    if not dt:
+        return None
+    try:
+        import jdatetime
+
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=datetime.timezone.utc)
+        tehran = dt.astimezone(
+            datetime.timezone(datetime.timedelta(hours=3, minutes=30))
+        )
+        jd = jdatetime.datetime.fromgregorian(datetime=tehran.replace(tzinfo=None))
+        return jd.strftime("%Y/%m/%d %H:%M").translate(_FA_DIGITS)
+    except Exception:
+        return dt.isoformat() if hasattr(dt, "isoformat") else None
+
+
+def _default_image_coins():
+    """تعرفه‌ی پیش‌فرض هر تصویر (سکه)؛ از app_settings وگرنه DEFAULT_IMAGE_COINS."""
+    row = AppSetting.query.get("image_coin_price")
+    try:
+        return int(row.value) if row else DEFAULT_IMAGE_COINS
+    except (TypeError, ValueError):
+        return DEFAULT_IMAGE_COINS
+
+
+def _entry_gift_enabled():
+    """هدیه‌ی ورود برای کاربران جدید؛ از app_settings وگرنه روشن (رفتار فعلی)."""
+    row = AppSetting.query.get("entry_gift_enabled")
+    if row is None:
+        return True
+    return str(row.value).strip().lower() not in ("0", "false", "no", "off")
+
+
+def _sms_login_disabled():
+    """ورود با پیامک خاموش است؟ (نسخه‌ی ۱۶، کلید sms_login_disabled).
+
+    "1" = خاموش (otp_request با 503 رد می‌شود)؛ نبودن کلید یا "0" =
+    روشن (رفتار فعلی).
+    """
+    row = AppSetting.query.get("sms_login_disabled")
+    if row is None:
+        return False
+    return str(row.value).strip() == "1"
+
+
+def _myket_sms_login_disabled():
+    """ورود با پیامک در نسخه‌ی مایکت خاموش است؟ (v19، کلید
+    myket_sms_login_disabled؛ شاخه‌ی جدا از چکِ سراسری بازار).
+
+    "1" = خاموش (otp_request مایکت با 503 رد می‌شود)؛ نبودن کلید یا
+    "0" = روشن (پیش‌فرض). فقط وقتی درخواست از نسخه‌ی مایکت است خوانده
+    می‌شود؛ چکِ بازار دست نمی‌خورد.
+    """
+    row = AppSetting.query.get("myket_sms_login_disabled")
+    if row is None:
+        return False
+    return str(row.value).strip() == "1"
+
+
+def _myket_bazaar_login_disabled():
+    """ورود با بازار در نسخه‌ی مایکت خاموش است؟ (v19، کلید
+    myket_bazaar_login_disabled؛ شاخه‌ی جدا).
+
+    "1" = خاموش (bazaar_login مایکت با 403 رد می‌شود)؛ نبودن کلید هم
+    یعنی خاموش (پیش‌فرض نسخه‌ی مایکت: ورود با بازار خاموش). فقط وقتی
+    درخواست از نسخه‌ی مایکت است خوانده می‌شود؛ مسیر بازار دست نمی‌خورد.
+    """
+    row = AppSetting.query.get("myket_bazaar_login_disabled")
+    if row is None:
+        return True
+    return str(row.value).strip() == "1"
+
+
+def _valid_store(body):
+    """استور فرستاده‌شده در لاگین (bazaar/myket)؛ بقیه‌ی مقدارها نادیده
+    گرفته می‌شوند تا اپ قدیمی یا مقدار اشتباه، ستون را خراب نکند."""
+    store = (body or {}).get("store")
+    return store if store in ("bazaar", "myket") else None
+
+
+def _default_image_model():
+    """اولین مدل ویرایش تصویر فعال (رفتار فعلی، قبل از نقش‌های مدل)."""
+    return (
+        AppModel.query.filter_by(
+            kind="image", capability="edit_image", is_active=True
+        )
+        .order_by(AppModel.id)
+        .first()
+    )
+
+
+def _model_from_setting(key):
+    """مدل تصویر از روی یک کلید app_settings؛ فقط ردیف موجود، فعال،
+    kind=image و capability=edit_image قبول است، وگرنه None."""
+    row = AppSetting.query.get(key)
+    if row is None:
+        return None
+    try:
+        mid = int(str(row.value).strip())
+    except (TypeError, ValueError):
+        return None
+    m = AppModel.query.get(mid)
+    if not m or m.kind != "image" or m.capability != "edit_image" or not m.is_active:
+        return None
+    return m
+
+
+def _main_image_model():
+    """مدل اصلی (پولی‌ها): تنظیم main_image_model_id، وگرنه رفتار فعلی."""
+    return _model_from_setting("main_image_model_id") or _default_image_model()
+
+
+def _gift_image_model():
+    """مدل هدیه (هدیه‌ی ورود و رایگان): تنظیم gift_image_model_id،
+    وگرنه مدل اصلی."""
+    return _model_from_setting("gift_image_model_id") or _main_image_model()
+
+
+def _token_for(user):
+    payload = {
+        # PyJWT 2.8+ «sub» را فقط رشته می‌پذیرد؛ موقع خواندن به int برمی‌گردد.
+        "sub": str(user.id),
+        "exp": datetime.datetime.utcnow() + datetime.timedelta(days=TOKEN_DAYS),
+    }
+    return jwt.encode(payload, current_app.config["SECRET_KEY"], algorithm="HS256")
+
+
+def require_auth(f):
+    @wraps(f)
+    def wrapper(*args, **kwargs):
+        auth = request.headers.get("Authorization", "")
+        if not auth.startswith("Bearer "):
+            return jsonify({"error": "unauthorized"}), 401
+        try:
+            data = jwt.decode(
+                auth[7:], current_app.config["SECRET_KEY"], algorithms=["HS256"]
+            )
+            user_id = int(data["sub"])
+        except Exception:
+            return jsonify({"error": "unauthorized"}), 401
+        user = AppUser.query.get(user_id)
+        if not user or user.status != "active":
+            return jsonify({"error": "unauthorized"}), 401
+        g.user = user
+        return f(*args, **kwargs)
+
+    return wrapper
+
+
+def _admin_jwt_ok(tok):
+    """توکن JWT ادمین (صادرشده از لاگین یوزر/پسورد) معتبر است؟"""
+    try:
+        payload = jwt.decode(
+            tok, current_app.config["SECRET_KEY"], algorithms=["HS256"]
+        )
+        return bool(payload.get("admin"))
+    except Exception:
+        return False
+
+
+def require_admin(f):
+    """ادمین خود اپ با توکن env (X-Admin-Token).
+
+    تا وقتی APP_ADMIN_TOKEN ست نشده، همه‌ی ‎/admin بسته‌اند (fail-closed).
+    """
+    @wraps(f)
+    def wrapper(*args, **kwargs):
+        token = current_app.config.get("ADMIN_TOKEN") or ""
+        if not token:
+            return jsonify({"error": "admin not configured"}), 503
+        tok = request.headers.get("X-Admin-Token", "")
+        if tok and _admin_jwt_ok(tok):
+            return f(*args, **kwargs)
+        if tok != token:
+            return jsonify({"error": "forbidden"}), 403
+        return f(*args, **kwargs)
+
+    return wrapper
+
+
+# ---------------- auth ----------------
+
+
+@auth_bp.post("/auth/otp/request")
+def otp_request():
+    body = request.json or {}
+    mobile = body.get("mobile", "").strip()
+    if not mobile:
+        return jsonify({"error": "mobile required"}), 400
+    # نسخه‌ی ۱۶: وقتی ورود با پیامک خاموش است، پیش از rate-limit و
+    # ساخت OTP و هر تماس پیامکی، با 503 رد می‌شود (اپ کاربر را به
+    # ورود با بازار هدایت می‌کند). این چکِ سراسری فقط برای بازار و
+    # نسخه‌های قدیمیِ بدون استور است؛ درخواست مایکت از آن رد می‌شود و
+    # فقط با دکمه‌ی خودش (myket_sms_login_disabled) کنترل می‌شود —
+    # وگرنه خاموش کردن پیامک برای بازار، ورود با موبایل مایکت را هم
+    # می‌بست.
+    if _valid_store(body) != "myket" and _sms_login_disabled():
+        return jsonify({"error": "sms_disabled"}), 503
+    # v19 مایکت: شاخه‌ی جدا — فقط وقتی درخواست از نسخه‌ی مایکت است؛
+    # چکِ سراسری بازار دست نمی‌خورد. (اپ استور را با درخواست می‌فرستد؛
+    # نبودن آن یعنی مسیر قدیمی بازار.)
+    if _valid_store(body) == "myket" and _myket_sms_login_disabled():
+        return jsonify({"error": "sms_disabled"}), 503
+    since = datetime.datetime.utcnow() - datetime.timedelta(hours=1)
+    recent = (
+        AppOtpCode.query.filter(
+            AppOtpCode.mobile == mobile, AppOtpCode.created_at >= since
+        ).count()
+    )
+    if recent >= OTP_MAX_PER_HOUR:
+        return jsonify({"error": "too many requests"}), 429
+    code = f"{random.randint(0, 999999):06d}"
+    db.session.add(
+        AppOtpCode(
+            mobile=mobile,
+            code_hash=generate_password_hash(code),
+            expires_at=datetime.datetime.utcnow()
+            + datetime.timedelta(minutes=OTP_TTL_MINUTES),
+        )
+    )
+    db.session.commit()
+    try:
+        sms_svc.send_otp_sms(mobile, code)
+    except Exception:
+        return jsonify({"error": "sms failed"}), 502
+    return jsonify({"ok": True})
+
+
+@auth_bp.post("/auth/otp/verify")
+def otp_verify():
+    body = request.json or {}
+    mobile, code = body.get("mobile", "").strip(), body.get("code", "")
+    row = (
+        AppOtpCode.query.filter_by(mobile=mobile)
+        .order_by(AppOtpCode.id.desc())
+        .first()
+    )
+    if (
+        not row
+        or row.attempts >= 5
+        or row.expires_at < datetime.datetime.utcnow()
+        or not check_password_hash(row.code_hash, code)
+    ):
+        if row:
+            row.attempts += 1
+            db.session.commit()
+        return jsonify({"error": "invalid code"}), 401
+    user = AppUser.query.filter_by(mobile=mobile).first()
+    is_new = user is None
+    if user is None:
+        # هدیه‌ی ورود فقط وقتی تنظیم روشن است؛ خاموش یعنی کاربر جدید
+        # هیچ هدیه‌ای نمی‌گیرد. کاربران قبلی دست نمی‌خورند.
+        # صدا: اپ هیچ قابلیت صوتی ندارد (صفر تولید صوتی تا امروز) —
+        # هدیه‌ی صدا داده‌ی مرده بود؛ از نسخه‌ی ۱۰، کاربر جدید همیشه
+        # free_voice_credits=0 می‌گیرد، مستقل از تنظیم هدیه.
+        gift = _entry_gift_enabled()
+        user = AppUser(
+            mobile=mobile,
+            free_image_credits=1 if gift else 0,
+            free_voice_credits=0,
+            store=_valid_store(body),
+        )
+        db.session.add(user)
+    else:
+        store = _valid_store(body)
+        if store:
+            user.store = store
+    user.last_login_at = datetime.datetime.utcnow()
+    db.session.commit()
+    return jsonify({"token": _token_for(user), "is_new": is_new})
+
+
+@auth_bp.post("/auth/bazaar")
+def bazaar_login():
+    """ورود با بازار (نسخه‌ی ۱۳، جریان native درون‌اپی).
+
+    ورودی فقط account_id است که اپ از کتابخانه‌ی CafeBazaarAuth می‌گیرد.
+    تایید سمت سرور ندارد (پذیرفته‌شده طبق طرح: account_id از اپ واقعی
+    بازار روی گوشی می‌آید و عمومی نیست). کاربر جدید با mobile خالی و
+    همان هدیه‌ی ورود OTP ساخته می‌شود. OTP دست نمی‌خورد؛ نسخه‌های قدیمی
+    مثل قبل با OTP وارد می‌شوند.
+    """
+    body = request.json or {}
+    account_id = body.get("account_id")
+    account_id = account_id.strip() if isinstance(account_id, str) else ""
+    if not account_id:
+        return jsonify({"error": "account_id required"}), 400
+    # v19 مایکت: شاخه‌ی جدا — ورود با بازار در نسخه‌ی مایکت به‌تنظیم
+    # خودش بستگی دارد؛ مسیر بازار دست نمی‌خورد. (اپ استور را با درخواست
+    # می‌فرستد؛ نبودن آن یعنی مسیر قدیمی بازار.)
+    if _valid_store(body) == "myket" and _myket_bazaar_login_disabled():
+        return jsonify({"error": "bazaar_login_disabled"}), 403
+    user = AppUser.query.filter_by(bazaar_account_id=account_id).first()
+    is_new = user is None
+    if user is None:
+        gift = _entry_gift_enabled()
+        user = AppUser(
+            bazaar_account_id=account_id,
+            mobile=None,
+            free_image_credits=1 if gift else 0,
+            free_voice_credits=0,
+            store=_valid_store(body),
+        )
+        db.session.add(user)
+    else:
+        store = _valid_store(body)
+        if store:
+            user.store = store
+    user.last_login_at = datetime.datetime.utcnow()
+    db.session.commit()
+    return jsonify({"token": _token_for(user), "is_new": is_new})
+
+
+@auth_bp.post("/auth/bazaar/link")
+@require_auth
+def bazaar_link():
+    """اتصال حساب بازار به کاربرِ از قبل واردشده (بدون پیامک).
+
+    اپ در اولین اجرای نسخه‌ی ۱۳ با توکن فعلی کاربر، account_id بازار
+    گوشی را به حساب موبایلی او وصل می‌کند تا حساب قدیمی (با سکه‌هایش)
+    حفظ شود. اگر این account_id به کاربر دیگری وصل باشد، 409.
+    """
+    body = request.json or {}
+    account_id = body.get("account_id")
+    account_id = account_id.strip() if isinstance(account_id, str) else ""
+    if not account_id:
+        return jsonify({"error": "account_id required"}), 400
+    other = AppUser.query.filter_by(bazaar_account_id=account_id).first()
+    if other is not None and other.id != g.user.id:
+        return jsonify({"error": "already linked"}), 409
+    g.user.bazaar_account_id = account_id
+    store = _valid_store(body)
+    if store:
+        g.user.store = store
+    db.session.commit()
+    return jsonify({"ok": True})
+
+
+@auth_bp.get("/auth/me")
+@require_auth
+def me():
+    # فقط موبایل ماسک‌شده (مثل «0905 *** *197» رقیب) — خود شماره
+    # هیچ‌وقت به اپ برنمی‌گردد.
+    m = g.user.mobile or ""
+    if len(m) >= 7:
+        masked = f"{m[:4]} *** *{m[-3:]}"
+    elif len(m) >= 3:
+        masked = f"{m[:1]}***{m[-2:]}"
+    else:
+        masked = "***"
+    return jsonify({"mobile_masked": masked})
+
+
+# ---------------- content ----------------
+
+
+@content_bp.get("/categories")
+def list_categories():
+    cats = (
+        AppCategory.query.filter_by(is_active=True)
+        .order_by(AppCategory.sort_order)
+        .all()
+    )
+    return jsonify(
+        [{"id": c.id, "name": c.name, "slug": c.slug} for c in cats]
+    )
+
+
+@content_bp.get("/worlds")
+def list_worlds():
+    worlds = (
+        AppWorld.query.filter_by(is_active=True)
+        .order_by(AppWorld.is_featured.desc(), AppWorld.sort_order)
+        .all()
+    )
+    # پرچم‌های تازه (نسخه‌ی ۱۰، افزایشی): نبودن ردیف یعنی خودکار.
+    fresh = {o.world_id: o.action for o in AppFreshOverride.query.all()}
+    return jsonify(
+        [
+            {
+                "id": w.id,
+                "name": w.name,
+                "slug": w.slug,
+                "category_id": w.category_id,
+                "sample_image_url": w.sample_image_url,
+                "coin_price": w.coin_price,
+                "is_featured": bool(w.is_featured),
+                "is_instagram_trend": bool(w.is_instagram_trend),
+                "is_iranian_trend": bool(w.is_iranian_trend),
+                "is_sport_trend": bool(w.is_sport_trend),
+                "is_seasonal_trend": bool(w.is_seasonal_trend),
+                "is_fresh_pinned": fresh.get(w.id) == "pin",
+                "is_fresh_hidden": fresh.get(w.id) == "hide",
+                "created_at": w.created_at.isoformat() if w.created_at else None,
+            }
+            for w in worlds
+        ]
+    )
+
+
+# ---------------- device tokens + announcements ----------------
+# ثبت توکن FCM دستگاه (برای پوش) و اطلاعیه‌های درون‌برنامه‌ای
+# (عمومی، مثل /worlds: کاربر لاگین‌نکرده هم آن‌ها را می‌بیند).
+
+
+@content_bp.post("/device-tokens/register")
+@require_auth
+def register_device_token():
+    body = request.json or {}
+    token = body.get("token") or ""
+    if not isinstance(token, str) or not token.strip():
+        return jsonify({"error": "token required"}), 400
+    token = token.strip()
+    platform = body.get("platform") or "android"
+    if not isinstance(platform, str):
+        platform = "android"
+    row = AppDeviceToken.query.filter_by(token=token).first()
+    if row is None:
+        db.session.add(
+            AppDeviceToken(
+                user_id=g.user.id, token=token, platform=platform
+            )
+        )
+    else:
+        # upsert بر اساس توکن: مالک و زمان به‌روزرسانی تازه می‌شود
+        # (حتی اگر همان کاربر دوباره ثبت کند).
+        row.user_id = g.user.id
+        row.platform = platform
+        row.updated_at = datetime.datetime.utcnow()
+    db.session.commit()
+    return jsonify({"ok": True})
+
+
+@content_bp.get("/announcements")
+def list_announcements_public():
+    rows = (
+        AppAnnouncement.query.filter_by(active=True)
+        .order_by(AppAnnouncement.id.desc())
+        .all()
+    )
+    return jsonify([_announcement_public(a) for a in rows])
+
+
+def _announcement_public(a):
+    return {
+        "id": a.id,
+        "title": a.title,
+        "body": a.body,
+        "created_at": a.created_at.isoformat() if a.created_at else None,
+    }
+
+
+def _announcement_admin(a):
+    return {**_announcement_public(a), "active": bool(a.active)}
+
+
+# ---------------- favorites ----------------
+# قلب روی دنیاها (مثل رقیب): لیست، افزودن (idempotent)، حذف.
+
+
+@content_bp.get("/favorites")
+@require_auth
+def list_favorites():
+    rows = (
+        AppFavorite.query.filter_by(user_id=g.user.id)
+        .order_by(AppFavorite.id.desc())
+        .all()
+    )
+    if not rows:
+        return jsonify([])
+    worlds = {
+        w.id: w
+        for w in AppWorld.query.filter(
+            AppWorld.id.in_([r.world_id for r in rows]), AppWorld.is_active.is_(True)
+        ).all()
+    }
+    return jsonify(
+        [
+            {
+                "id": w.id,
+                "name": w.name,
+                "slug": w.slug,
+                "category_id": w.category_id,
+                "sample_image_url": w.sample_image_url,
+                "coin_price": w.coin_price,
+                "is_featured": bool(w.is_featured),
+                "is_instagram_trend": bool(w.is_instagram_trend),
+                "is_iranian_trend": bool(w.is_iranian_trend),
+                "is_sport_trend": bool(w.is_sport_trend),
+                "is_seasonal_trend": bool(w.is_seasonal_trend),
+                "created_at": w.created_at.isoformat() if w.created_at else None,
+            }
+            for r in rows
+            if (w := worlds.get(r.world_id)) is not None
+        ]
+    )
+
+
+@content_bp.post("/favorites")
+@require_auth
+def add_favorite():
+    world = AppWorld.query.get((request.json or {}).get("world_id"))
+    if not world or not world.is_active:
+        return jsonify({"error": "world not found"}), 404
+    fav = AppFavorite.query.filter_by(
+        user_id=g.user.id, world_id=world.id
+    ).first()
+    if fav is None:
+        db.session.add(AppFavorite(user_id=g.user.id, world_id=world.id))
+        db.session.commit()
+    return jsonify({"ok": True, "world_id": world.id}), 201
+
+
+@content_bp.delete("/favorites/<int:world_id>")
+@require_auth
+def remove_favorite(world_id):
+    fav = AppFavorite.query.filter_by(
+        user_id=g.user.id, world_id=world_id
+    ).first()
+    if fav is not None:
+        db.session.delete(fav)
+        db.session.commit()
+    return jsonify({"ok": True})
+
+
+# ---------------- image likes ----------------
+# قلب روی خروجی‌های تصویر (مثل favorites ولی روی generation):
+# لیست، افزودن (idempotent)، حذف (idempotent). افزودن/حذف برای
+# generation خود کاربر یا منتشرشده در گالری عمومی مجاز است (لایک
+# نشان‌کردن است و عکس عمومی از قبل برای همه قابل دیدن است)؛
+# generation ناموجود همچنان 404 می‌گیرد.
+
+
+
+
+@content_bp.get("/image-likes")
+@require_auth
+def list_image_likes():
+    rows = (
+        AppImageLike.query.filter_by(user_id=g.user.id)
+        .order_by(AppImageLike.id.desc())
+        .all()
+    )
+    if not rows:
+        return jsonify([])
+    gens = {
+        gen.id: gen
+        for gen in AppGeneration.query.filter(
+            AppGeneration.id.in_([r.generation_id for r in rows]),
+            AppGeneration.output_url.isnot(None),
+        ).all()
+    }
+    worlds = {
+        w.id: w
+        for w in AppWorld.query.filter(
+            AppWorld.id.in_(
+                [gen.world_id for gen in gens.values() if gen.world_id]
+            )
+        ).all()
+    }
+    out = []
+    for r in rows:
+        gen = gens.get(r.generation_id)
+        if gen is None:
+            continue
+        # ردیف‌های مرده پنهان می‌شوند: خروجی‌ای که فایلش روی دیسک نیست
+        # (حذف‌شده) در تب پسندیده‌ها نشان داده نمی‌شود. فقط دیسک لوکال.
+        if (
+            not current_app.config.get("S3_ENDPOINT")
+            and not _upload_file_exists(gen.output_url)
+        ):
+            continue
+        out.append(
+            {
+                "id": gen.id,
+                "output_url": gen.output_url,
+                "world_name": (
+                    worlds[gen.world_id].name
+                    if gen.world_id in worlds
+                    else None
+                ),
+                "world_id": gen.world_id,
+                "created_at": (
+                    gen.created_at.isoformat() if gen.created_at else None
+                ),
+                # نسخه‌ی ۱۰، افزایشی: تاریخ شمسی برای زیرنویس گالری.
+                "created_at_fa": _fa_dt(gen.created_at),
+                "status": gen.status,
+            }
+        )
+    return jsonify(out[:50])
+
+
+@content_bp.post("/image-likes")
+@require_auth
+def add_image_like():
+    gen = AppGeneration.query.get((request.json or {}).get("generation_id"))
+    # قلب فقط مال تصاویر خود کاربر است: افزودن لایک برای نسل دیگری ۴۰۴.
+    if not gen or gen.user_id != g.user.id:
+        return jsonify({"error": "generation not found"}), 404
+    like = AppImageLike.query.filter_by(
+        user_id=g.user.id, generation_id=gen.id
+    ).first()
+    if like is None:
+        db.session.add(AppImageLike(user_id=g.user.id, generation_id=gen.id))
+        db.session.commit()
+    return jsonify({"ok": True, "generation_id": gen.id})
+
+
+@content_bp.delete("/image-likes/<int:generation_id>")
+@require_auth
+def remove_image_like(generation_id):
+    gen = AppGeneration.query.get(generation_id)
+    if not gen:
+        return jsonify({"error": "generation not found"}), 404
+    # حذف لایک به مالک نسل وابسته نیست تا هیچ قلبی گیر نکند؛
+    # ردیف لایکِ خودِ فراخواننده حذف می‌شود (بدون ردیف هم ok برمی‌گردد).
+    like = AppImageLike.query.filter_by(
+        user_id=g.user.id, generation_id=generation_id
+    ).first()
+    if like is not None:
+        db.session.delete(like)
+        db.session.commit()
+    return jsonify({"ok": True})
+
+
+@content_bp.get("/singers")
+def list_singers():
+    singers = (
+        AppSinger.query.filter_by(is_active=True)
+        .order_by(AppSinger.sort_order)
+        .all()
+    )
+    return jsonify(
+        [
+            {
+                "id": s.id,
+                "name": s.name,
+                "photo_url": s.photo_url,
+                "sample_audio_url": s.sample_audio_url,
+                "coin_price": s.coin_price,
+            }
+            for s in singers
+        ]
+    )
+
+
+# ---------------- generations ----------------
+
+
+@generations_bp.post("/generations")
+@require_auth
+def create_generation():
+    body = request.json or {}
+    kind = body.get("kind")
+    if kind not in ("image", "voice"):
+        return jsonify({"error": "kind must be image or voice"}), 400
+    world = singer = model = None
+    if kind == "image":
+        world = AppWorld.query.get(body.get("world_id"))
+        if not world or not world.is_active:
+            return jsonify({"error": "world not found"}), 404
+        if not body.get("input_url"):
+            return jsonify({"error": "input_url required"}), 400
+        # مدل اصلی (پولی‌ها): نقش مدل از تنظیمات، وگرنه همان یک مدل
+        # ویرایش فعال (تصمیم مالک، 2026-10-27)؛ دنیا مدل خودش را ندارد.
+        model = _main_image_model()
+        if model is not None and model.kind != "image":
+            return jsonify({"error": "model kind mismatch"}), 409
+        # تعرفه‌ی دنیا اگر ست شده، وگرنه تعرفه‌ی پیش‌فرض (۵ سکه).
+        cost = (
+            world.coin_price
+            if world.coin_price and world.coin_price > 0
+            else _default_image_coins()
+        )
+    else:
+        singer = AppSinger.query.get(body.get("singer_id"))
+        if not singer or not singer.is_active:
+            return jsonify({"error": "singer not found"}), 404
+        model = AppModel.query.get(singer.voice_model_id)
+        cost = singer.coin_price
+    if not model or not model.is_active:
+        return jsonify({"error": "model not active"}), 409
+    gen = AppGeneration(
+        user_id=g.user.id,
+        kind=kind,
+        world_id=world.id if world else None,
+        singer_id=singer.id if singer else None,
+        model_id=model.id,
+        input_url=body.get("input_url"),
+        coin_cost=cost,
+    )
+    db.session.add(gen)
+    db.session.commit()
+    # رزرو اتمیک موقع ثبت (به‌جای چک خالی can_afford): بدون رزرو، دو job
+    # هم‌زمان با یک اعتبار/موجودی قبول می‌شدند و هر دو تحویل می‌گرفتند.
+    # charged=True یعنی پرداخت رزرو شده است، نه تحویل‌شده.
+    source = coins_svc.reserve_for_generation(g.user, kind, cost, gen.id)
+    if source is None:
+        db.session.delete(gen)
+        db.session.commit()
+        return jsonify({"error": "insufficient coins"}), 402
+    gen.charged = True
+    if kind == "image":
+        # مسیریابی مدل بر اساس منبع پرداخت: هدیه/رایگان → مدل هدیه،
+        # سکه → مدل اصلی. worker همان gen.model_id را می‌خواند.
+        role_model = (
+            _gift_image_model()
+            if source in ("gift", "free")
+            else _main_image_model()
+        )
+        if role_model is not None:
+            gen.model_id = role_model.id
+    db.session.commit()
+    # صف: worker با send_task برمی‌دارد (نام تسک در worker.py).
+    from .worker import celery_app
+
+    task = (
+        "app.worker.process_image_job"
+        if kind == "image"
+        else "app.worker.process_voice_job"
+    )
+    celery_app.send_task(task, args=[gen.id])
+    return jsonify({"id": gen.id, "status": gen.status}), 201
+
+
+def _refund_and_drop_generation(gen, reserved):
+    """برگرداندن رزرو + حذف ردیف نسلِ هرگز صف‌نرفته (جبران خطا در
+    with_image؛ best-effort تا خطای اصلی پنهان نشود).
+
+    reserved=True یعنی reserve_for_generation قبلاً مصرف کرده است
+    (سکه یا اعتبار هدیه)؛ پرچم charged در حافظه True می‌شود چون
+    شاید commitِ ست‌کردنش ناموفق بوده و refund_reservation بدون
+    force فقط وقتی پرچمِ دیتابیس True باشد جبران می‌کند. force=True
+    این‌جا امن است: ردیف چند ثانیه‌ای است، هرگز صف نرفته (send_task
+    فقط در مسیر موفق می‌آید) و بلافاصله حذف می‌شود، پس هیچ مسیر
+    هم‌روندی (ورکر/سوئیپر) نمی‌تواند همان رزرو را برگرداند.
+    """
+    if reserved:
+        try:
+            user = AppUser.query.get(gen.user_id)
+            if user is not None:
+                gen.charged = True
+                coins_svc.refund_reservation(user, gen, force=True)
+        except Exception:
+            db.session.rollback()
+    try:
+        db.session.delete(gen)
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+
+
+@generations_bp.post("/generations/with_image")
+@require_auth
+def create_generation_with_image():
+    """آپلود + ساخت نسل در یک درخواست (نسخه‌ی ۱۸؛ رفع یتیم‌های ورودی).
+
+    آینه‌ی POST /generations + POST /uploads: اعتبارسنجی دنیا، سقف
+    ۲۰MB، تبدیل HEIC→JPEG، بعد رزرو (402 پیش از هر ذخیره‌ی فایل)،
+    بعد store، بعد ساخت ردیفِ وصل به فایل. /uploads دست نمی‌خورد
+    (اپ‌های قدیمی همان دو مرحله را دارند). خطای DB بعد از store،
+    فایلِ تازه‌ذخیره‌شده را در همین درخواست پاک می‌کند + رزرو
+    برمی‌گردد + ردیف حذف می‌شود. هیچ نوع خطای تازه‌ای به کاربر
+    نشان داده نمی‌شود (همان 400/402/404/409 قبلی + 500 داخلی).
+    """
+    f = request.files.get("file") or request.files.get("image")
+    if not f or not f.filename:
+        return jsonify({"error": "file required"}), 400
+    try:
+        world_id = int(request.form.get("world_id") or 0)
+    except (TypeError, ValueError):
+        world_id = 0
+    world = AppWorld.query.get(world_id) if world_id else None
+    if not world or not world.is_active:
+        return jsonify({"error": "world not found"}), 404
+    from .services import storage as storage_svc
+
+    raw = f.read()
+    if len(raw) > MAX_UPLOAD_BYTES:
+        return jsonify({"error": "file too large"}), 400
+    filename = f.filename or "upload.bin"
+    if _is_heif(raw):
+        # همان تبدیل /uploads (آیفون HEIC می‌فرستد).
+        try:
+            import io as _io
+
+            from PIL import Image, ImageOps
+            import pillow_heif
+
+            pillow_heif.register_heif_opener()
+            img = ImageOps.exif_transpose(Image.open(_io.BytesIO(raw))).convert("RGB")
+            buf = _io.BytesIO()
+            img.save(buf, format="JPEG", quality=90)
+            raw = buf.getvalue()
+            filename = os.path.splitext(filename)[0] + ".jpg"
+        except Exception:
+            return jsonify({"error": "heic conversion failed"}), 400
+    model = _main_image_model()
+    if not model or not model.is_active:
+        return jsonify({"error": "model not active"}), 409
+    cost = (
+        world.coin_price
+        if world.coin_price and world.coin_price > 0
+        else _default_image_coins()
+    )
+    gen = AppGeneration(
+        user_id=g.user.id,
+        kind="image",
+        world_id=world.id,
+        model_id=model.id,
+        input_url=None,
+        coin_cost=cost,
+    )
+    db.session.add(gen)
+    db.session.commit()
+    # رزرو اتمیک پیش از ذخیره‌ی فایل (مثل create_generation): اگر
+    # 402 شود، هنوز هیچ فایلی ذخیره نشده است.
+    source = coins_svc.reserve_for_generation(g.user, "image", cost, gen.id)
+    if source is None:
+        db.session.delete(gen)
+        db.session.commit()
+        return jsonify({"error": "insufficient coins"}), 402
+    gen.charged = True
+    role_model = (
+        _gift_image_model()
+        if source in ("gift", "free")
+        else _main_image_model()
+    )
+    if role_model is not None:
+        gen.model_id = role_model.id
+    try:
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        _refund_and_drop_generation(gen, reserved=True)
+        return jsonify({"error": "failed to create generation"}), 500
+    try:
+        input_url = storage_svc.upload_bytes(raw, filename)
+    except Exception:
+        db.session.rollback()
+        _refund_and_drop_generation(gen, reserved=True)
+        return jsonify({"error": "failed to store image"}), 500
+    gen.input_url = input_url
+    try:
+        db.session.commit()
+    except Exception:
+        # خطای DB بعد از store: فایلِ تازه‌ذخیره‌شده در همین
+        # درخواست پاک می‌شود تا یتیم نماند؛ رزرو هم برمی‌گردد.
+        db.session.rollback()
+        storage_svc.delete_url(input_url)
+        _refund_and_drop_generation(gen, reserved=True)
+        return jsonify({"error": "failed to create generation"}), 500
+    from .worker import celery_app
+
+    celery_app.send_task("app.worker.process_image_job", args=[gen.id])
+    return jsonify({"id": gen.id, "status": gen.status}), 201
+
+
+def _spent_generation_ids(gen_ids):
+    """شناسه‌ی تولیدهای پولی از روی دفتر سکه: سطر spend یعنی پولی.
+
+    یک پرس‌وجوی IN برای کل لیست (مثل admin_list_generations)؛
+    نبودن سطر یعنی رایگان/هدیه. فقط برای is_free استفاده می‌شود.
+    """
+    if not gen_ids:
+        return set()
+    return {
+        row[0]
+        for row in db.session.query(AppCoinLedger.ref_id)
+        .filter(
+            AppCoinLedger.ref_type == "generation",
+            AppCoinLedger.ref_id.in_(gen_ids),
+            AppCoinLedger.reason == "spend",
+        )
+        .all()
+    }
+
+
+def _gallery_generation_ids(gen_ids):
+    """شناسه‌ی تولیدهای دارای ردیف نگارخانه (هر وضعیتی: pending/approved/rejected).
+
+    یک پرس‌وجوی IN برای کل لیست (مثل admin_list_generations)؛
+    نبودن ردیف یعنی در نگارخانه نیست. همان قانونی که پاکسازی
+    ۲۴ ساعته استفاده می‌کند (ردیف نگارخانه‌دار رد می‌شود) و همان
+    چیزی که نشان «✓ نگارخانه»ی اپ نشان می‌دهد.
+    """
+    if not gen_ids:
+        return set()
+    return {
+        row[0]
+        for row in db.session.query(AppGallery.generation_id)
+        .filter(AppGallery.generation_id.in_(gen_ids))
+        .all()
+    }
+
+
+@generations_bp.get("/generations/<int:gen_id>")
+@require_auth
+def get_generation(gen_id):
+    gen = AppGeneration.query.get(gen_id)
+    if not gen or gen.user_id != g.user.id:
+        return jsonify({"error": "not found"}), 404
+    world = AppWorld.query.get(gen.world_id) if gen.world_id else None
+    spent_ids = _spent_generation_ids([gen.id])
+    return jsonify(
+        {
+            "id": gen.id,
+            "kind": gen.kind,
+            "status": gen.status,
+            "output_url": gen.output_url,
+            # نسخه‌ی ۱۰، افزایشی: ورودی فقط برای صاحب generation برمی‌گردد
+            # (مالکیت بالاتر همین تابع چک شده) تا اپ قبل/بعد را نشان دهد.
+            # اپ‌های قدیمی این فیلد را نمی‌شناسند و نادیده می‌گیرند.
+            "input_url": gen.input_url,
+            "charged": bool(gen.charged),
+            # نسخه‌ی ۱۳، افزایشی: رایگان/هدیه بودن (برای متن اطلاع ۲۴ ساعته).
+            "is_free": gen.id not in spent_ids,
+            "error": gen.error_message,
+            "world_id": gen.world_id,
+            "world_name": world.name if world else None,
+        }
+    )
+
+
+@generations_bp.get("/generations/<int:gen_id>/regenerate")
+@require_auth
+def regenerate_generation(gen_id):
+    """آماده‌سازی «همین عکس با کیفیت بالا» (نسخه‌ی ۱۸) — فقط خواندنی.
+
+    صاحب نسل، ورودی اصلی + قیمتِ فعلیِ دنیا را می‌گیرد تا اپ صفحه‌ی
+    ساخت همان دنیا را با ورودیِ ازپیش‌پرشده باز کند. هیچ رزرو و
+    شارژی اینجا انجام نمی‌شود؛ تولید واقعی هنوز از POST /generations
+    می‌گذرد و قیمتِ جاریِ دنیا را همان‌جا می‌پردازد (مسیر اعتبار
+    یکی می‌ماند و idempotent است).
+    """
+    gen = AppGeneration.query.get(gen_id)
+    if not gen:
+        return jsonify({"error": "not found"}), 404
+    if gen.user_id != g.user.id:
+        return jsonify({"error": "forbidden"}), 403
+    world = AppWorld.query.get(gen.world_id) if gen.world_id else None
+    coin_price = (
+        world.coin_price
+        if world and world.coin_price and world.coin_price > 0
+        else gen.coin_cost
+    )
+    return jsonify(
+        {
+            "generation_id": gen.id,
+            "world_id": gen.world_id,
+            "input_url": gen.input_url,
+            "coin_price": coin_price,
+        }
+    )
+
+
+@generations_bp.get("/generations/mine")
+@require_auth
+def my_generations():
+    gens = (
+        AppGeneration.query.filter_by(user_id=g.user.id)
+        .filter(AppGeneration.status != "failed")
+        .order_by(AppGeneration.id.desc())
+        .all()
+    )
+    # ردیف‌های مرده پنهان می‌شوند: خروجی‌ای که فایلش روی دیسک نیست
+    # (حذف‌شده) به کاربر نشان داده نمی‌شود. فقط دیسک لوکال؛ خروجیِ
+    # None (در صف/در حال پردازش) مثل قبل می‌ماند.
+    # سقف ۵۰ روی لیستِ فیلترشده اعمال می‌شود تا ردیف‌های مرده جای
+    # ردیف‌های سالم را در ۵۰ تای اول نگیرند.
+    if not current_app.config.get("S3_ENDPOINT"):
+        gens = [
+            gen
+            for gen in gens
+            if gen.output_url is None or _upload_file_exists(gen.output_url)
+        ]
+    gens = gens[:50]
+    world_ids = [gen.world_id for gen in gens if gen.world_id]
+    worlds = (
+        {w.id: w for w in AppWorld.query.filter(AppWorld.id.in_(world_ids)).all()}
+        if world_ids
+        else {}
+    )
+    spent_ids = _spent_generation_ids([gen.id for gen in gens])
+    gallery_ids = _gallery_generation_ids([gen.id for gen in gens])
+    return jsonify(
+        [
+            {
+                "id": gen.id,
+                "kind": gen.kind,
+                "status": gen.status,
+                "output_url": gen.output_url,
+                "world_id": gen.world_id,
+                "world_name": (
+                    worlds[gen.world_id].name if gen.world_id in worlds else None
+                ),
+                # نسخه‌ی ۱۳، افزایشی: رایگان/هدیه بودن (برای متن اطلاع ۲۴ ساعته).
+                "is_free": gen.id not in spent_ids,
+                # نسخه‌ی ۱۴، افزایشی: ردیف نگارخانه دارد یا نه (هر وضعیتی)؛
+                # اپ‌های قدیمی نمی‌شناسند و نادیده می‌گیرند.
+                "in_gallery": gen.id in gallery_ids,
+                # نسخه‌ی ۱۰، افزایشی: تاریخ شمسی برای زیرنویس گالری.
+                "created_at_fa": _fa_dt(gen.created_at),
+            }
+            for gen in gens
+        ]
+    )
+
+
+# ---------------- tickets ----------------
+
+MAX_TICKET_SUBJECT_CHARS = 255
+MAX_TICKET_BODY_CHARS = 4000
+
+
+def _ticket_message_public(m):
+    return {
+        "id": m.id,
+        "sender": m.sender,
+        "body": m.body,
+        "created_at": m.created_at.isoformat() if m.created_at else None,
+    }
+
+
+def _ticket_public(t, with_messages=False):
+    payload = {
+        "id": t.id,
+        "subject": t.subject,
+        "status": t.status,
+        "created_at": t.created_at.isoformat() if t.created_at else None,
+    }
+    if with_messages:
+        msgs = (
+            AppTicketMessage.query.filter_by(ticket_id=t.id)
+            .order_by(AppTicketMessage.id)
+            .all()
+        )
+        payload["messages"] = [_ticket_message_public(m) for m in msgs]
+    return payload
+
+
+def _owned_ticket(ticket_id):
+    """تیکت + خطا: نبودن → 404؛ مال دیگری → 403 (قرارداد نسخه‌ی ۱۸)."""
+    t = AppTicket.query.get(ticket_id)
+    if t is None:
+        return None, 404
+    if t.user_id != g.user.id:
+        return None, 403
+    return t, None
+
+
+@tickets_bp.post("/tickets")
+@require_auth
+def create_ticket():
+    body = request.json or {}
+    subject = (body.get("subject") or "").strip()
+    message = (body.get("message") or "").strip()
+    if not subject or not message:
+        return jsonify({"error": "subject and message required"}), 400
+    if len(subject) > MAX_TICKET_SUBJECT_CHARS or len(message) > MAX_TICKET_BODY_CHARS:
+        return jsonify({"error": "subject or message too long"}), 400
+    t = AppTicket(user_id=g.user.id, subject=subject, status="open")
+    db.session.add(t)
+    db.session.flush()
+    db.session.add(
+        AppTicketMessage(ticket_id=t.id, sender="user", body=message)
+    )
+    db.session.commit()
+    return jsonify(_ticket_public(t)), 201
+
+
+@tickets_bp.get("/tickets")
+@require_auth
+def list_tickets():
+    tickets = (
+        AppTicket.query.filter_by(user_id=g.user.id)
+        .order_by(AppTicket.id.desc())
+        .all()
+    )
+    return jsonify([_ticket_public(t) for t in tickets])
+
+
+@tickets_bp.get("/tickets/<int:ticket_id>")
+@require_auth
+def get_ticket(ticket_id):
+    t, err = _owned_ticket(ticket_id)
+    if err:
+        return jsonify({"error": "not found" if err == 404 else "forbidden"}), err
+    return jsonify(_ticket_public(t, with_messages=True))
+
+
+@tickets_bp.post("/tickets/<int:ticket_id>/messages")
+@require_auth
+def reply_ticket(ticket_id):
+    body = request.json or {}
+    text = (body.get("body") or "").strip()
+    if not text:
+        return jsonify({"error": "body required"}), 400
+    if len(text) > MAX_TICKET_BODY_CHARS:
+        return jsonify({"error": "body too long"}), 400
+    t, err = _owned_ticket(ticket_id)
+    if err:
+        return jsonify({"error": "not found" if err == 404 else "forbidden"}), err
+    if t.status == "closed":
+        return jsonify({"error": "ticket closed"}), 422
+    m = AppTicketMessage(ticket_id=t.id, sender="user", body=text)
+    db.session.add(m)
+    t.updated_at = datetime.datetime.utcnow()
+    db.session.commit()
+    return jsonify(_ticket_message_public(m)), 201
+
+
+# ---------------- coins ----------------
+
+
+@coins_bp.get("/coins/balance")
+@require_auth
+def coin_balance():
+    return jsonify(
+        {
+            "coins": coins_svc.get_balance(g.user),
+            "free_image": g.user.free_image_credits,
+            "free_voice": g.user.free_voice_credits,
+        }
+    )
+
+
+@coins_bp.get("/coins/packs")
+def coin_packs():
+    packs = (
+        AppCoinPack.query.filter_by(is_active=True)
+        .order_by(AppCoinPack.sort_order, AppCoinPack.id)
+        .all()
+    )
+    return jsonify(
+        [
+            {
+                "id": p.id,
+                "name": p.name,
+                "coins": p.coins,
+                "price_toman": p.price_toman,
+                "bazaar_sku": p.bazaar_sku,
+                "badge": p.badge,
+                "pack_type": p.pack_type,
+                "sort_order": p.sort_order,
+                "gift_coins": p.gift_coins or 0,
+                "gift_scope": p.gift_scope or "every",
+                "original_price_toman": p.original_price_toman,
+                "bazaar_enabled": bool(getattr(p, "bazaar_enabled", True)),
+                "zibal_enabled": bool(getattr(p, "zibal_enabled", False)),
+                "show_fallback_button": bool(getattr(p, "show_fallback_button", False)),
+                "myket_enabled": bool(getattr(p, "myket_enabled", True)),
+                "myket_zibal_enabled": bool(getattr(p, "myket_zibal_enabled", False)),
+                "show_fallback_button_myket": bool(getattr(p, "show_fallback_button_myket", False)),
+            }
+            for p in packs
+        ]
+    )
+
+
+@coins_bp.post("/coins/purchases")
+@require_auth
+def coin_purchase():
+    body = request.json or {}
+    pack = AppCoinPack.query.get(body.get("pack_id"))
+    if not pack or not pack.is_active:
+        return jsonify({"error": "pack not found"}), 404
+    token = body.get("purchase_token")
+    if token:
+        # همان توکن نباید دو ردیف pending بسازد؛ ردیف قبلی برگردد.
+        existing = (
+            AppPurchase.query.filter_by(bazaar_purchase_token=token)
+            .order_by(AppPurchase.id)
+            .first()
+        )
+        if existing is not None:
+            if existing.user_id != g.user.id:
+                return jsonify(
+                    {"error": "purchase token belongs to another user"}
+                ), 400
+            return jsonify({"id": existing.id, "status": existing.status}), 201
+    purchase = AppPurchase(
+        user_id=g.user.id,
+        pack_id=pack.id,
+        bazaar_purchase_token=token,
+        amount_irr=pack.price_toman * 10,
+        status="pending",
+    )
+    db.session.add(purchase)
+    db.session.commit()
+    # TODO: تایید خرید بازار با کلید RSA خود اپ، بعد credit_coins
+    # و status=consumed. تا آن موقع خرید pending می‌ماند.
+    return jsonify({"id": purchase.id, "status": purchase.status}), 201
+
+
+# ---------------- uploads ----------------
+
+_HEIF_BRANDS = {b"heic", b"heix", b"hevc", b"hevx", b"mif1", b"msf1"}
+MAX_UPLOAD_BYTES = 20 * 1024 * 1024
+
+
+def _is_heif(raw: bytes) -> bool:
+    # HEIF/HEIC را از روی محتوا تشخیص بده، نه اسم فایل (اسم‌ها دروغ می‌گویند:
+    # فایل HEIC با اسم jpg هم دیده شده). ساختار: «ftyp» در آفست ۴ + برند در آفست ۸.
+    return len(raw) >= 12 and raw[4:8] == b"ftyp" and raw[8:12] in _HEIF_BRANDS
+
+
+@uploads_bp.post("/uploads")
+@require_auth
+def upload():
+    f = request.files.get("file")
+    if not f:
+        return jsonify({"error": "file required"}), 400
+    from .services import storage as storage_svc
+
+    raw = f.read()
+    if len(raw) > MAX_UPLOAD_BYTES:
+        return jsonify({"error": "file too large"}), 400
+    filename = f.filename or "upload.bin"
+    if _is_heif(raw):
+        # آیفون HEIC می‌فرستد و ارائه‌دهنده قبولش نمی‌کند؛ همان‌جا به JPEG
+        # تبدیلش کن تا نسل بعداً با Invalid image data نگیرد. بقیه‌ی نوع‌ها
+        # دست‌نخورده عبور می‌کنند و داور نهایی ارائه‌دهنده است.
+        try:
+            import io as _io
+
+            from PIL import Image, ImageOps
+            import pillow_heif
+
+            pillow_heif.register_heif_opener()
+            img = ImageOps.exif_transpose(Image.open(_io.BytesIO(raw))).convert("RGB")
+            buf = _io.BytesIO()
+            img.save(buf, format="JPEG", quality=90)
+            raw = buf.getvalue()
+            filename = os.path.splitext(filename)[0] + ".jpg"
+        except Exception:
+            return jsonify({"error": "heic conversion failed"}), 400
+    url = storage_svc.upload_bytes(raw, filename)
+    return jsonify({"url": url})
+
+
+# ---------------- gallery ----------------
+
+
+@gallery_bp.get("/gallery/mine")
+@require_auth
+def my_gallery():
+    rows = (
+        AppGallery.query.filter_by(user_id=g.user.id)
+        .order_by(AppGallery.id.desc())
+        .limit(50)
+        .all()
+    )
+    return jsonify(
+        [
+            {
+                "id": r.id,
+                "generation_id": r.generation_id,
+                "image_url": r.image_url,
+                "status": r.status,
+                "published_in_app": bool(r.published_in_app),
+            }
+            for r in rows
+        ]
+    )
+
+
+@gallery_bp.get("/gallery/public")
+def public_gallery():
+    rows = (
+        AppGallery.query.filter_by(status="approved", published_in_app=True)
+        .order_by(AppGallery.id.desc())
+        .all()
+    )
+    # ردیف‌های مرده پنهان می‌شوند: عکسی که فایلش روی دیسک نیست
+    # (حذف‌شده) در نگارخانه نشان داده نمی‌شود. فقط دیسک لوکال.
+    # سقف ۵۰ روی لیستِ فیلترشده اعمال می‌شود تا ردیف‌های مرده جای
+    # ردیف‌های سالم را در ۵۰ تای اول نگیرند.
+    if not current_app.config.get("S3_ENDPOINT"):
+        rows = [
+            r for r in rows if not r.image_url or _upload_file_exists(r.image_url)
+        ]
+    rows = rows[:50]
+    # نسخه‌ی ۱۸، افزایشی: is_free (همان قانون دفتر سکه که
+    # my_generations استفاده می‌کند) + world_name + world_id (همان join که
+    # my_generations استفاده می‌کند). اپ‌های قدیمی نمی‌شناسند و
+    # نادیده می‌گیرند. world_id برای ناوبری مطمئن به دنیا لازم است
+    # (تطابق با نام ممکن است در صورت تغییر نام دنیا بشکند).
+    gen_ids = [r.generation_id for r in rows]
+    gens = (
+        {g.id: g for g in AppGeneration.query.filter(AppGeneration.id.in_(gen_ids)).all()}
+        if gen_ids
+        else {}
+    )
+    world_ids = [g.world_id for g in gens.values() if g.world_id]
+    worlds = (
+        {w.id: w for w in AppWorld.query.filter(AppWorld.id.in_(world_ids)).all()}
+        if world_ids
+        else {}
+    )
+    spent_ids = _spent_generation_ids(gen_ids)
+    out = []
+    for r in rows:
+        gen = gens.get(r.generation_id)
+        world_name = None
+        if gen is not None and gen.world_id in worlds:
+            world_name = worlds[gen.world_id].name
+        out.append(
+            {
+                "id": r.id,
+                "generation_id": r.generation_id,
+                "image_url": r.image_url,
+                "is_free": r.generation_id not in spent_ids,
+                "world_name": world_name,
+                "world_id": gen.world_id if gen is not None else None,
+            }
+        )
+    return jsonify(out)
+
+
+# ---------------- world detail ----------------
+
+
+PUBLIC_SETTINGS = ("about_us", "support_info", "bug_report_info", "bazaar_url", "myket_url", "rules_privacy", "entry_gift_enabled", "promo_modal_title", "promo_modal_body", "promo_modal_show_number", "promo_modal_enabled", "myket_bazaar_login_disabled", "myket_sms_login_disabled", "slot1_ad1_enabled", "slot1_ad1_title", "slot1_ad1_body", "slot1_ad1_bazaar_url", "slot1_ad1_site_url", "slot1_ad1_icon_url", "slot1_ad1_enabled_myket", "slot1_ad2_enabled", "slot1_ad2_title", "slot1_ad2_body", "slot1_ad2_bazaar_url", "slot1_ad2_site_url", "slot1_ad2_icon_url", "slot1_ad2_enabled_myket", "slot2_enabled", "slot2_enabled_myket", "slot2_adivery_app_id", "slot2_adivery_placement_id")
+
+# پیش‌فرض‌های اسلات‌های تبلیغاتی خانه (v19، item 6): وقتی ادمین هنوز
+# چیزی ذخیره نکرده، اپ همین‌ها را می‌بیند — تبلیغ اول نورا روشن است،
+# تبلیغ دوم و اسلات ادیوری خاموش‌اند (شناسه‌های ادیوری از قبل پر شده‌اند
+# تا تنظیم آماده باشد).
+AD_SLOT_DEFAULTS = {
+    "slot1_ad1_enabled": "1",
+    "slot1_ad1_title": "اپ نورا",
+    "slot1_ad1_body": "عکس دلخواهت رو بساز یا عکست رو با سلیقه‌ی خودت تغییر بده",
+    "slot1_ad1_bazaar_url": "bazaar://details?id=ir.inourai.app",
+    "slot1_ad1_site_url": "https://inourai.ir",
+    "slot1_ad1_icon_url": "",
+    "slot1_ad1_enabled_myket": "0",
+    "slot1_ad2_enabled": "0",
+    "slot1_ad2_title": "",
+    "slot1_ad2_body": "",
+    "slot1_ad2_bazaar_url": "",
+    "slot1_ad2_site_url": "",
+    "slot1_ad2_icon_url": "",
+    "slot1_ad2_enabled_myket": "0",
+    "slot2_enabled": "0",
+    "slot2_enabled_myket": "0",
+    "slot2_adivery_app_id": "ba6b5953-8bbf-46a9-bd80-3e118d14cff5",
+    "slot2_adivery_placement_id": "d7a4eb79-dba7-49ee-ab5f-3225d5aab44b",
+}
+
+
+@content_bp.get("/app-config")
+def app_config():
+    """حداقل نسخه‌ی اپ برای پاپ‌آپ نرم به‌روزرسانی (نسخه‌ی ۱۳) — بدون احراز هویت.
+
+    مقدار از تنظیم min_app_version_code خوانده می‌شود؛ نبودن یا
+    ناخوانا بودن یعنی ۰ (خاموش؛ هیچ پاپ‌آپی). فقط نسخه‌های ۱۳ به بعد
+    این endpoint را می‌خوانند؛ نسخه‌های قدیمی کاری با آن ندارند.
+    v19: مقدار مایکت جدا (min_app_version_code_myket) هم برگردانده
+    می‌شود؛ نبودن آن یعنی ۰ (در نسخه‌ی مایکت هیچ پاپ‌آپی).
+    """
+    def _min_version(key):
+        row = AppSetting.query.get(key)
+        try:
+            value = int(str(row.value).strip()) if row else 0
+        except (TypeError, ValueError):
+            value = 0
+        return value if value >= 0 else 0
+
+    return jsonify({
+        "min_app_version_code": _min_version("min_app_version_code"),
+        "min_app_version_code_myket": _min_version("min_app_version_code_myket"),
+    })
+
+
+@content_bp.get("/app/settings")
+def public_app_settings():
+    """تنظیمات عمومی اپ (درباره ما، پشتیبانی، لینک‌ها) — بدون احراز هویت،
+    فقط کلیدهای سفید؛ هیچ رازی از app_settings بیرون نمی‌آید."""
+    rows = AppSetting.query.filter(AppSetting.key.in_(PUBLIC_SETTINGS)).all()
+    out = {r.key: r.value for r in rows}
+    return jsonify(
+        {k: out.get(k, AD_SLOT_DEFAULTS.get(k, "")) for k in PUBLIC_SETTINGS}
+    )
+
+
+@content_bp.get("/worlds/<int:world_id>")
+def world_detail(world_id):
+    w = AppWorld.query.get(world_id)
+    if not w or not w.is_active:
+        return jsonify({"error": "world not found"}), 404
+    # hidden_prompt هرگز به اپ فرستاده نمی‌شود.
+    override = AppFreshOverride.query.get(w.id)
+    return jsonify(
+        {
+            "id": w.id,
+            "name": w.name,
+            "slug": w.slug,
+            "category_id": w.category_id,
+            "sample_image_url": w.sample_image_url,
+            "coin_price": w.coin_price,
+            "is_featured": bool(w.is_featured),
+            "is_instagram_trend": bool(w.is_instagram_trend),
+            "is_iranian_trend": bool(w.is_iranian_trend),
+            "is_sport_trend": bool(w.is_sport_trend),
+            "is_seasonal_trend": bool(w.is_seasonal_trend),
+            "is_fresh_pinned": override is not None and override.action == "pin",
+            "is_fresh_hidden": override is not None and override.action == "hide",
+            "created_at": w.created_at.isoformat() if w.created_at else None,
+        }
+    )
+
+
+# ---------------- gallery submit ----------------
+
+
+@gallery_bp.post("/gallery/submit")
+@require_auth
+def submit_gallery():
+    gen_id = (request.json or {}).get("generation_id")
+    gen = AppGeneration.query.get(gen_id)
+    if (
+        not gen
+        or gen.user_id != g.user.id
+        or gen.kind != "image"
+        or gen.status != "done"
+        or not gen.output_url
+    ):
+        return jsonify({"error": "generation not submittable"}), 400
+    existing = AppGallery.query.filter_by(generation_id=gen.id).first()
+    if existing:
+        return jsonify(
+            {"id": existing.id, "status": existing.status, "duplicate": True}
+        )
+    row = AppGallery(
+        user_id=g.user.id,
+        generation_id=gen.id,
+        image_url=gen.output_url,
+        status="pending",
+    )
+    db.session.add(row)
+    db.session.commit()
+    return jsonify({"id": row.id, "status": row.status}), 201
+
+
+@gallery_bp.post("/gallery/reports")
+@require_auth
+def report_generation():
+    """گزارش کاربر روی یک تصویر تولیدشده (UGC، قانون مایکت — نسخه‌ی ۱۶).
+
+    هر کاربر می‌تواند هر تولید تمام‌شده را گزارش کند (نه فقط مال خودش).
+    گزارش تکراری همان کاربر برای همان تولید، ردیف موجود را برمی‌گرداند
+    (200، بدون ردیف تازه).
+    """
+    body = request.json or {}
+    gen = AppGeneration.query.get(body.get("generation_id"))
+    if not gen or gen.status != "done":
+        return jsonify({"error": "generation not found"}), 404
+    existing = AppImageReport.query.filter_by(
+        user_id=g.user.id, generation_id=gen.id
+    ).first()
+    if existing:
+        return jsonify(
+            {"id": existing.id, "status": existing.status, "duplicate": True}
+        )
+    row = AppImageReport(
+        user_id=g.user.id,
+        generation_id=gen.id,
+        reason=(str(body.get("reason") or "").strip() or None),
+        status="pending",
+    )
+    db.session.add(row)
+    db.session.commit()
+    return jsonify({"id": row.id, "status": row.status}), 201
+
+
+# ---------------- purchases: zibal (نسخه‌ی ۱۷) ----------------
+
+
+def _zibal_go_url(track_id):
+    """آدرس صفحه‌ی واسط Referer (G2)؛ اپ هرگز آدرس خام درگاه را باز نمی‌کند."""
+    base = (request.host_url or "").rstrip("/")
+    return "{}/api/v1/coins/purchases/zibal/go/{}".format(base, track_id)
+
+
+def _zibal_result_page(title, message, ok, footer):
+    """صفحه‌ی نتیجه‌ی پرداخت زیبال (G1): کاربر در مرورگر خارجی پرداخت
+    می‌کند و اینجا نتیجه را می‌بیند؛ برگشت به اپ دستی است و اپ موقع
+    برگشت، وضعیت را از سرور می‌خواند (recheck)."""
+    color = "#1a7f37" if ok else "#b42318"
+    return (
+        '<!doctype html><html lang="fa" dir="rtl"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        "<title>{t}</title></head>"
+        '<body style="font-family:Tahoma,sans-serif;text-align:center;padding:48px 16px;color:#222">'
+        '<h1 style="color:{c};font-size:22px">{t}</h1>'
+        '<p style="font-size:16px;line-height:2">{m}</p>'
+        '<p style="font-size:14px;color:#666;line-height:2">{f}</p>'
+        "</body></html>"
+    ).format(t=title, m=message, c=color, f=footer)
+
+
+@coins_bp.post("/coins/purchases/zibal")
+@require_auth
+def zibal_create_purchase():
+    """ساخت پرداخت زیبال برای یک پک (نسخه‌ی ۱۷).
+
+    ورودی: pack_id (+ fallback اختیاری). پک باید فعال و zibal_enabled
+    باشد (وگرنه ۴۰۳ — مخفی‌کردن دکمه در اپ کافی نیست)؛ استثنا: وقتی
+    درخواست fallback=true است و تنظیم show_fallback_button همان پک
+    روشن است (دکمه‌ی جایگزین یک‌باره بعد از خطای بازار)، ساخت با
+    پرچم خاموش هم مجاز است. v19 مایکت: وقتی درخواست از نسخه‌ی مایکت
+    است، به‌جای پرچم‌های بازار، myket_zibal_enabled و
+    show_fallback_button_myket همان پک خوانده می‌شوند (شاخه‌ی جدا؛
+    چکِ بازار دست نمی‌خورد). اگر برای همین کاربر و همین پک
+    یک خرید زیبال pending با trackId زنده هست، همان ردیف + آدرس
+    برگردد (idempotency؛ درخواست دوم، درخواست دوم به زیبال نمی‌سازد).
+    اگر ساخت درخواست در زیبال شکست بخورد، ردیف pendingِ ساخته‌شده
+    حذف می‌شود (trackId ندارد و پولی هم نمی‌تواند جابه‌جا شده باشد —
+    کاربر صفحه‌ی پرداخت را ندیده است).
+    """
+    if not (current_app.config.get("ZIBAL_MERCHANT") or ""):
+        return jsonify({"error": "zibal is not configured"}), 503
+    body = request.json or {}
+    pack = AppCoinPack.query.get(body.get("pack_id"))
+    if not pack or not pack.is_active:
+        return jsonify({"error": "pack not found"}), 404
+    is_fallback = bool(body.get("fallback", False))
+    # v19 مایکت: شاخه‌ی جدا — وقتی درخواست از نسخه‌ی مایکت است، فقط
+    # پرچم‌های مایکت (myket_zibal_enabled / show_fallback_button_myket)
+    # خوانده می‌شوند و چکِ بازار اجرا نمی‌شود؛ وگرنه دقیقاً همان چکِ
+    # قبلی بازار. (اپ استور را با درخواست می‌فرستد؛ نبودن آن یعنی
+    # مسیر قدیمی بازار.) این if/elif لازم است چون شرط «اجازه» است نه
+    # «رد»: اگر چکِ بازار اول اجرا شود، با خاموش‌بودن zibal_enabled
+    # (پیش‌فرض) هر درخواست مایکت را ۴۰۳ می‌کند و تاگلِ مایکت بی‌اثر
+    # می‌ماند.
+    if _valid_store(body) == "myket":
+        if not getattr(pack, "myket_zibal_enabled", False) and not (
+            is_fallback and getattr(pack, "show_fallback_button_myket", False)
+        ):
+            return jsonify({"error": "zibal is not enabled for this pack"}), 403
+    elif not getattr(pack, "zibal_enabled", False) and not (
+        is_fallback and getattr(pack, "show_fallback_button", False)
+    ):
+        return jsonify({"error": "zibal is not enabled for this pack"}), 403
+    existing = (
+        AppPurchase.query.filter_by(
+            user_id=g.user.id, pack_id=pack.id, gateway="zibal", status="pending",
+        )
+        .filter(AppPurchase.zibal_track_id.isnot(None))
+        # حذف منطقی (۲۰۲۶-۱۱-۲۲): ردیف حذف‌شده trackId زنده ندارد؛
+        # اگر اینجا دیده شود، کاربر به آدرس پرداختِ منقضی‌شده‌ی قدیمی
+        # فرستاده می‌شود به‌جای ساختن پرداخت تازه.
+        .filter(AppPurchase.deleted_at.is_(None))
+        .order_by(AppPurchase.id.desc())
+        .first()
+    )
+    if existing is not None:
+        return jsonify(
+            {
+                "purchase_id": existing.id,
+                "payment_url": _zibal_go_url(existing.zibal_track_id),
+                "status": "pending",
+            }
+        ), 200
+    purchase = AppPurchase(
+        user_id=g.user.id,
+        pack_id=pack.id,
+        amount_irr=pack.price_toman * 10,
+        status="pending",
+        gateway="zibal",
+    )
+    db.session.add(purchase)
+    db.session.commit()
+    try:
+        track_id, _ = zibal_svc.create_payment(
+            purchase.amount_irr,
+            current_app.config.get("ZIBAL_CALLBACK_URL") or "",
+            {
+                "purchase_id": purchase.id,
+                "pack_name": pack.name,
+                "user_id": g.user.id,
+                "mobile": getattr(g.user, "mobile", None),
+            },
+        )
+    except zibal_svc.ZibalNotConfigured:
+        db.session.delete(purchase)
+        db.session.commit()
+        return jsonify({"error": "zibal is not configured"}), 503
+    except Exception as exc:
+        db.session.delete(purchase)
+        db.session.commit()
+        current_app.logger.warning("zibal create failed: %s", exc)
+        return jsonify({"error": "zibal request failed"}), 502
+    purchase.zibal_track_id = track_id
+    db.session.commit()
+    return jsonify(
+        {
+            "purchase_id": purchase.id,
+            "payment_url": _zibal_go_url(track_id),
+            "status": "pending",
+        }
+    ), 201
+
+
+# زیبال — مهلت وریفای مجدد (فیکس باگ ۷۵۴، ۲۰۲۶-۱۱-۱۹): خرید تازه‌تر از این
+# با «پرداخت نشده» failed نمی‌شود؛ پرداخت ممکن است هنوز در حال تسویه باشد.
+ZIBAL_RECHECK_GRACE_MINUTES = 30
+# خرید زیبال با trackId تا این مدت قابل وریفای مجدد است (کالبک/ریچک/جارو)؛
+# بعد از آن اگر پرداخت نشده بود حذف می‌شود (قانون ۱ ساعته، ۲۰۲۶-۱۱-۱۹).
+ZIBAL_STALE_MINUTES = 60
+
+
+def _zibal_purchase_is_fresh(purchase):
+    """خرید تازه است؟ (کمتر از مهلت ریچک از ساختش گذشته باشد)."""
+    if not purchase.created_at:
+        return False
+    return (datetime.datetime.utcnow() - purchase.created_at) < datetime.timedelta(
+        minutes=ZIBAL_RECHECK_GRACE_MINUTES
+    )
+
+
+@coins_bp.route("/coins/purchases/zibal/callback", methods=["GET", "POST"])
+def zibal_callback():
+    """کالبک زیبال (عمومی؛ GET/POST): فقط شروع وریفای است؛ موفقیت
+    فقط بعد از وریفای سروری با trackId + مبلغ یکسان ثبت می‌شود.
+    تکرار کالبک (idempotent): ردیفِ تسویه‌شده دوباره شارژ نمی‌شود.
+    خرید failed هم دوباره وریفای می‌شود (فیکس باگ ۷۵۴: ریچکِ زودهنگام
+    نباید تسویه را برای همیشه ببندد). وریفای ناموفق قطعی برای خرید
+    قدیمی → وضعیت failed؛ برای خرید تازه → pending می‌ماند تا
+    recheck/جارو بعداً وریفای کند. خطای ارتباط → pending می‌ماند
+    (نتیجه نامشخص) و کاربر با recheck دوباره چک می‌کند."""
+    data = request.args.to_dict()
+    if request.form:
+        data.update(request.form.to_dict())
+    if request.is_json:
+        try:
+            data.update(request.json or {})
+        except Exception:
+            pass
+    track_id = data.get("trackId") or data.get("track_id") or data.get("TrackId")
+    if not track_id:
+        return _zibal_result_page(
+            "پرداخت ناموفق",
+            "شناسه‌ی پرداخت پیدا نشد.",
+            False,
+            "پولی از حساب شما کم نشده است.",
+        )
+    purchase = AppPurchase.query.filter_by(zibal_track_id=str(track_id)).first()
+    if purchase is None:
+        return _zibal_result_page(
+            "پرداخت ناموفق",
+            "پرداختی با این شناسه پیدا نشد.",
+            False,
+            "پولی از حساب شما کم نشده است.",
+        )
+    if purchase.status in ("verified", "consumed"):
+        return _zibal_result_page(
+            "پرداخت موفق شد",
+            "سکه‌های شما شارژ شد.",
+            True,
+            "به اپ چهره‌ساز برگردید؛ سکه‌ها همان‌جا به حساب شما اضافه شده است.",
+        )
+    # خرید failed هم وریفای می‌شود (فیکس باگ ۷۵۴): اگر پرداخت واقعاً
+    # انجام شده باشد، همین کالبک آن را تسویه می‌کند.
+    try:
+        result = zibal_svc.verify_payment(purchase.zibal_track_id, purchase.amount_irr)
+    except zibal_svc.ZibalNotConfigured:
+        _log_verify_attempt(
+            purchase.user_id, purchase.pack_id, purchase.zibal_track_id,
+            "zibal", False, "zibal is not configured", purchase.id,
+        )
+        return _zibal_result_page(
+            "وضعیت پرداخت نامشخص",
+            "درگاه پرداخت در دسترس نیست؛ وضعیت را در اپ بررسی کنید.",
+            False,
+            "وضعیت پرداخت را در اپ بررسی کنید.",
+        )
+    except zibal_svc.ZibalError as exc:
+        _log_verify_attempt(
+            purchase.user_id, purchase.pack_id, purchase.zibal_track_id,
+            "zibal", False, str(exc), purchase.id,
+        )
+        return _zibal_result_page(
+            "وضعیت پرداخت نامشخص",
+            "نتیجه‌ی پرداخت مشخص نشد؛ وضعیت را در اپ بررسی کنید.",
+            False,
+            "وضعیت پرداخت را در اپ بررسی کنید.",
+        )
+    if result["paid"]:
+        user = AppUser.query.get(purchase.user_id)
+        pack = AppCoinPack.query.get(purchase.pack_id)
+        zibal_svc.settle_purchase(user, pack, purchase)
+        _log_verify_attempt(
+            purchase.user_id, purchase.pack_id, purchase.zibal_track_id,
+            "zibal", True, None, purchase.id,
+        )
+        return _zibal_result_page(
+            "پرداخت موفق شد",
+            "سکه‌های شما شارژ شد.",
+            True,
+            "به اپ چهره‌ساز برگردید؛ سکه‌ها همان‌جا به حساب شما اضافه شده است.",
+        )
+    if _zibal_purchase_is_fresh(purchase):
+        # خرید تازه است و پرداخت ممکن است هنوز در حال تسویه باشد؛
+        # failed نمی‌کنیم تا recheck/جارو بعداً وریفای کند.
+        _log_verify_attempt(
+            purchase.user_id, purchase.pack_id, purchase.zibal_track_id,
+            "zibal", False, "zibal verify: not paid (fresh, left pending)", purchase.id,
+        )
+        return _zibal_result_page(
+            "وضعیت پرداخت نامشخص",
+            "نتیجه‌ی پرداخت مشخص نشد؛ وضعیت را در اپ بررسی کنید.",
+            False,
+            "وضعیت پرداخت را در اپ بررسی کنید.",
+        )
+    purchase.status = "failed"
+    db.session.commit()
+    _log_verify_attempt(
+        purchase.user_id, purchase.pack_id, purchase.zibal_track_id,
+        "zibal", False, "zibal verify: not paid", purchase.id,
+    )
+    return _zibal_result_page(
+        "پرداخت ناموفق",
+        "پرداخت کامل نشد.",
+        False,
+        "پولی از حساب شما کم نشده است.",
+    )
+
+
+@coins_bp.post("/coins/purchases/<int:purchase_id>/zibal/recheck")
+@require_auth
+def zibal_recheck(purchase_id):
+    """بررسی دوباره‌ی پرداخت زیبال (مسیر بازیابی اپ — G1): وقتی کالبک
+    کاربر را به اپ برنگرداند، اپ با همین endpoint وضعیت را می‌پرسد.
+    خرید failed هم دوباره وریفای می‌شود (فیکس باگ ۷۵۴). خرید تازه
+    با «پرداخت نشده» failed نمی‌شود — pending می‌ماند."""
+    purchase = AppPurchase.query.get(purchase_id)
+    if not purchase or purchase.user_id != g.user.id:
+        return jsonify({"error": "purchase not found"}), 404
+    if getattr(purchase, "gateway", "bazaar") != "zibal" or not purchase.zibal_track_id:
+        return jsonify({"error": "not a zibal purchase"}), 400
+    if purchase.status in ("verified", "consumed"):
+        return jsonify(
+            {
+                "id": purchase.id,
+                "status": purchase.status,
+                "balance": coins_svc.get_balance(g.user),
+            }
+        )
+    # خرید failed هم دوباره وریفای می‌شود (فیکس باگ ۷۵۴).
+    try:
+        result = zibal_svc.verify_payment(purchase.zibal_track_id, purchase.amount_irr)
+    except zibal_svc.ZibalNotConfigured:
+        return jsonify({"error": "zibal is not configured"}), 503
+    except zibal_svc.ZibalError:
+        return jsonify({"error": "zibal unreachable", "status": "pending"}), 502
+    if result["paid"]:
+        user = AppUser.query.get(purchase.user_id)
+        pack = AppCoinPack.query.get(purchase.pack_id)
+        _, already, gift = zibal_svc.settle_purchase(user, pack, purchase)
+        _log_verify_attempt(
+            g.user.id, purchase.pack_id, purchase.zibal_track_id,
+            "zibal", True, None, purchase.id,
+        )
+        return jsonify(
+            {
+                "id": purchase.id,
+                "status": purchase.status,
+                "gift_coins": gift,
+                "already_credited": already,
+                "balance": coins_svc.get_balance(g.user),
+            }
+        )
+    if _zibal_purchase_is_fresh(purchase):
+        # خرید تازه است و پرداخت ممکن است هنوز در حال تسویه باشد؛
+        # failed نمی‌کنیم تا کالبک/جارو بعداً وریفای کند.
+        _log_verify_attempt(
+            g.user.id, purchase.pack_id, purchase.zibal_track_id,
+            "zibal", False, "zibal verify: not paid (fresh, left pending)", purchase.id,
+        )
+        return jsonify(
+            {
+                "id": purchase.id,
+                "status": "pending",
+                "balance": coins_svc.get_balance(g.user),
+            }
+        )
+    purchase.status = "failed"
+    db.session.commit()
+    _log_verify_attempt(
+        g.user.id, purchase.pack_id, purchase.zibal_track_id,
+        "zibal", False, "zibal verify: not paid", purchase.id,
+    )
+    return jsonify(
+        {
+            "id": purchase.id,
+            "status": "failed",
+            "balance": coins_svc.get_balance(g.user),
+        }
+    )
+
+
+@coins_bp.get("/coins/purchases/zibal/go/<track_id>")
+def zibal_go(track_id):
+    """صفحه‌ی واسط Referer (G2): زیبال موقع فرود روی درگاه، Referer
+    غیرخالی می‌خواهد؛ اپ این آدرس را باز می‌کند، نه آدرس خام درگاه را."""
+    url = "https://gateway.zibal.ir/start/{}".format(track_id)
+    return (
+        '<!doctype html><html lang="fa" dir="rtl"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        '<meta http-equiv="refresh" content="0; url=' + url + '">'
+        "<title>در حال انتقال به درگاه پرداخت…</title></head>"
+        '<body style="font-family:Tahoma,sans-serif;text-align:center;padding:48px 16px">'
+        "<p>در حال انتقال به درگاه پرداخت…</p>"
+        '<p><a href="' + url + '">اگر منتقل نشدید، اینجا را بزنید.</a></p>'
+        "</body></html>"
+    )
+
+
+# ---------------- purchases: verify + pending + ledger ----------------
+
+
+def _log_verify_attempt(user_id, pack_id, purchase_token, store, success,
+                        error, pending_id):
+    """یک ردیف در app_verify_attempts؛ هر تلاش وریفای (موفق/ناموفق) یکی.
+    خطای لاگ نباید وریفای را خراب کند، پس جداگانه commit می‌شود."""
+    try:
+        db.session.add(
+            AppVerifyAttempt(
+                user_id=user_id,
+                pack_id=pack_id,
+                purchase_token=purchase_token,
+                store=store,
+                success=bool(success),
+                error=(str(error)[:500] if error else None),
+                pending_id=pending_id,
+            )
+        )
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+
+
+@coins_bp.post("/coins/purchases/verify")
+@require_auth
+def verify_purchase_route():
+    """وریفای خرید بازار یا مایکت و شارژ سکه (idempotent).
+
+    ورودی: pack_id، purchase_token، purchase_data (JSON خام استور)،
+    signature، و (نسخه‌ی ۱۶، اختیاری) pending_id — شناسه‌ی ردیف pending
+    که اپ موقع tap-buy ساخته بود؛ سرور همان ردیف را به توکن وصل می‌کند
+    به‌جای ساختن ردیف تازه. اپ استور را نمی‌فرستد؛ سرور اول با کلید
+    بازار امضا را چک می‌کند و فقط اگر امضا با کلید بازار نخواند، با
+    کلید مایکت امتحان می‌کند (هر دو استور همان پک‌ها و همان SKUها را
+    دارند). بعد از وریفای موفق، اپ باید خرید را در استورش consume کند
+    تا همان پک بلافاصله دوباره قابل خرید باشد.
+    هر تلاش (موفق و هر شاخه‌ی خطا) یک ردیف در app_verify_attempts
+    می‌گیرد.
+    """
+    body = request.json or {}
+    pack = AppCoinPack.query.get(body.get("pack_id"))
+    pack_id = pack.id if pack else body.get("pack_id")
+    try:
+        pack_id = int(pack_id) if pack_id is not None else None
+    except (TypeError, ValueError):
+        pack_id = None
+    purchase_token = body.get("purchase_token")
+    pending_id = body.get("pending_id")
+    if pending_id is not None:
+        try:
+            pending_id = int(pending_id)
+        except (TypeError, ValueError):
+            _log_verify_attempt(
+                g.user.id, pack_id, purchase_token, None, False,
+                "pending_id must be an integer", None,
+            )
+            return jsonify({"error": "pending_id must be an integer"}), 400
+    if pack is not None and not pack.is_active:
+        _log_verify_attempt(
+            g.user.id, pack_id, purchase_token, None, False,
+            "pack not found", pending_id,
+        )
+        return jsonify({"error": "pack not found"}), 404
+    try:
+        purchase, already, gift_granted = bazaar_svc.verify_purchase(
+            g.user,
+            pack,
+            purchase_token,
+            body.get("purchase_data") or "",
+            body.get("signature") or "",
+            pending_id=pending_id,
+        )
+        store = "bazaar"
+    except ValueError as exc:
+        # فقط عدم تطابق امضا به مایکت می‌افتد؛ بقیه‌ی خطاها (توکنِ
+        # کاربر دیگر، خرید ناتمام، عدم تطابق SKU، pending نامعتبر)
+        # همان‌جا ۴۰۰ می‌شوند.
+        if str(exc) != "invalid bazaar signature":
+            _log_verify_attempt(
+                g.user.id, pack_id, purchase_token, "bazaar", False,
+                str(exc), pending_id,
+            )
+            return jsonify({"error": str(exc)}), 400
+        try:
+            purchase, already, gift_granted = myket_svc.verify_purchase(
+                g.user,
+                pack,
+                purchase_token,
+                body.get("purchase_data") or "",
+                body.get("signature") or "",
+                pending_id=pending_id,
+            )
+            store = "myket"
+        except ValueError as exc2:
+            _log_verify_attempt(
+                g.user.id, pack_id, purchase_token, "myket", False,
+                str(exc2), pending_id,
+            )
+            return jsonify({"error": str(exc2)}), 400
+        except RuntimeError as exc2:
+            _log_verify_attempt(
+                g.user.id, pack_id, purchase_token, "myket", False,
+                str(exc2), pending_id,
+            )
+            return jsonify({"error": str(exc2)}), 503
+    except RuntimeError as exc:
+        _log_verify_attempt(
+            g.user.id, pack_id, purchase_token, "bazaar", False,
+            str(exc), pending_id,
+        )
+        return jsonify({"error": str(exc)}), 503
+    _log_verify_attempt(
+        g.user.id, purchase.pack_id, purchase_token, store, True, None,
+        pending_id,
+    )
+    resp_pack = AppCoinPack.query.get(purchase.pack_id)
+    return jsonify(
+        {
+            "id": purchase.id,
+            "status": purchase.status,
+            "coins": resp_pack.coins if resp_pack else 0,
+            "gift_coins": gift_granted,
+            "already_credited": already,
+            "balance": coins_svc.get_balance(g.user),
+        }
+    )
+
+
+@coins_bp.get("/coins/purchases/pending")
+@require_auth
+def pending_purchases():
+    rows = (
+        AppPurchase.query.filter_by(user_id=g.user.id, status="pending")
+        .filter(AppPurchase.deleted_at.is_(None))
+        .order_by(AppPurchase.id.desc())
+        .all()
+    )
+    return jsonify(
+        [
+            {
+                "id": r.id,
+                "pack_id": r.pack_id,
+                "amount_irr": r.amount_irr,
+                "purchase_token": r.bazaar_purchase_token,
+                "gateway": getattr(r, "gateway", "bazaar"),
+                "zibal_track_id": getattr(r, "zibal_track_id", None),
+            }
+            for r in rows
+        ]
+    )
+
+
+@coins_bp.get("/coins/purchases/mine")
+@require_auth
+def my_purchases():
+    """سابقه‌ی پرداخت‌های خود کاربر (برای بخش سابقه پرداخت پروفایل)."""
+    rows = (
+        AppPurchase.query.filter_by(user_id=g.user.id)
+        .filter(AppPurchase.deleted_at.is_(None))
+        .order_by(AppPurchase.id.desc())
+        .limit(50)
+        .all()
+    )
+    packs = {pk.id: pk for pk in AppCoinPack.query.all()}
+    return jsonify(
+        [
+            {
+                "id": r.id,
+                "pack_name": packs[r.pack_id].name if r.pack_id in packs else "",
+                "coins": packs[r.pack_id].coins if r.pack_id in packs else 0,
+                "amount_irr": r.amount_irr,
+                "status": r.status,
+                "created_at": r.created_at.isoformat() if r.created_at else None,
+                "created_at_fa": _fa_dt(r.created_at),
+            }
+            for r in rows
+        ]
+    )
+
+
+@coins_bp.get("/coins/ledger")
+@require_auth
+def coin_ledger():
+    rows = (
+        AppCoinLedger.query.filter_by(user_id=g.user.id)
+        .order_by(AppCoinLedger.id.desc())
+        .limit(50)
+        .all()
+    )
+    return jsonify(
+        [
+            {
+                "id": r.id,
+                "delta": r.delta,
+                "reason": r.reason,
+                "ref_type": r.ref_type,
+                "ref_id": r.ref_id,
+            }
+            for r in rows
+        ]
+    )
+
+
+# ---------------- admin: models ----------------
+
+
+def _model_public(m):
+    cfg = m.config_json or {}
+    prov = cfg.get("__provider__") or {}
+    return {
+        "id": m.id,
+        "kind": m.kind,
+        "name": m.name,
+        "slug": m.slug,
+        "provider": m.provider,
+        "provider_type": m.provider_type,
+        "provider_model_name": m.provider_model_name,
+        # base_url مثل نورا از __provider__ می‌آید؛ ستون fallback است.
+        "base_url": prov.get("base_url") or m.base_url,
+        "capability": m.capability,
+        "pricing_type": m.pricing_type,
+        "tokenizer_encoding": m.tokenizer_encoding,
+        "description": m.description,
+        "default_max_output_tokens": m.default_max_output_tokens,
+        "max_prompt_chars": m.max_prompt_chars,
+        "max_history_messages": m.max_history_messages,
+        "max_history_tokens": m.max_history_tokens,
+        "is_active": bool(m.is_active),
+        # کلید هرگز برگردانده نمی‌شود؛ فقط بودنش اعلام می‌شود.
+        "has_credentials": bool(prov.get("api_key") or cfg.get("api_key")),
+    }
+
+
+# Reserved config_json key holding form-provided provider credentials (Nourai).
+_PROVIDER_CREDS_KEY = "__provider__"
+
+
+def _extract_provider_creds(config_json):
+    """(base_url, api_key) stored on the model via the admin form."""
+    creds = (config_json or {}).get(_PROVIDER_CREDS_KEY) or {}
+    return (creds.get("base_url") or "", creds.get("api_key") or "")
+
+
+def _store_provider_creds(config_json, base_url, api_key):
+    """Merge form-provided credentials into config_json (write path only).
+
+    The reserved __provider__ key can only be written through the dedicated
+    base_url/api_key fields, never via raw config_json (Nourai's rule).
+    """
+    cfg = dict(config_json or {})
+    creds = dict(cfg.get(_PROVIDER_CREDS_KEY) or {})
+    if base_url is not None:
+        creds["base_url"] = base_url
+    if api_key:
+        creds["api_key"] = api_key
+    cfg[_PROVIDER_CREDS_KEY] = creds
+    return cfg
+
+
+def _slugify(text):
+    out = []
+    for ch in (text or "").lower():
+        out.append(ch if ch.isalnum() else "-")
+    return "".join(out).strip("-") or "model"
+
+
+def _current_admin_id():
+    """id کاربر ادمین فعلی از روی JWT لاگین؛ برای لاگین توکنی None."""
+    tok = request.headers.get("X-Admin-Token", "")
+    try:
+        payload = jwt.decode(
+            tok, current_app.config["SECRET_KEY"], algorithms=["HS256"]
+        )
+        if payload.get("admin") and payload.get("admin_user"):
+            u = AppAdminUser.query.filter_by(username=payload["admin_user"]).first()
+            return u.id if u else None
+    except Exception:
+        pass
+    return None
+
+
+def _page_params(default_size=50):
+    try:
+        page = max(int(request.args.get("page", 1)), 1)
+    except ValueError:
+        page = 1
+    try:
+        page_size = min(max(int(request.args.get("page_size", default_size)), 1), 200)
+    except ValueError:
+        page_size = default_size
+    return page, page_size
+
+
+def _paginate(query, default_size=50):
+    """صفحه‌بندی مثل نورا: ?page=&page_size= (سقف ۲۰۰)."""
+    page, page_size = _page_params(default_size)
+    total = query.count()
+    items = query.offset((page - 1) * page_size).limit(page_size).all()
+    return items, {"total": total, "page": page, "page_size": page_size}
+
+
+def _paginate_list(items, default_size=50):
+    """صفحه‌بندی روی لیستِ از پیش فیلترشده: total فقط ردیف‌های
+    دیده‌شده را می‌شمارد. برای لیست‌هایی که فیلترِ وجودِ فایل روی
+    دیسک (ردیف مرده) در پایتون اعمال می‌شود، total باید بعد از
+    فیلتر حساب شود — وگرنه صفحه‌ها کوتاه برمی‌گردند و total ردیف‌های
+    پنهان را هم می‌شمارد."""
+    page, page_size = _page_params(default_size)
+    total = len(items)
+    start = (page - 1) * page_size
+    return items[start:start + page_size], {"total": total, "page": page, "page_size": page_size}
+
+
+# سهمیه روزانه مدل‌های رایگان کلادفلر (تخمین؛ سقف دقیق نورون سمت کلادفلر
+# است و از داده‌ی ما معلوم نیست). بیشترین عکس موفق یک روز ۹۳ بود.
+_CLOUDFLARE_DAILY_CAP_ESTIMATE = 93
+# ریست سهمیه روزانه، به وقت تهران.
+_CLOUDFLARE_RESET_TEHRAN = "03:30"
+
+
+def _cloudflare_quotas():
+    """باقی‌مانده امروز + وضعیت هر مدل رایگان کلادفلر.
+
+    429 یعنی سهمیه روزانه تمام شده. خطای مدل اصلی هدیه در ردیف ثبت
+    نمی‌شود (تلاش دوباره روی جایگزین می‌رود و خطای آن می‌ماند)؛ پس مدلی
+    که امروز استفاده شده و از آخرین 429 موفق نداشته، تمام‌شده حساب
+    می‌شود. مدلی که امروز اصلا استفاده نشده، تمام‌شده حساب نمی‌شود
+    (مدل تازه‌ساخته سهمیه کامل دارد).
+    """
+    day_start = datetime.datetime.utcnow().replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
+    cf_ids = [
+        m.id
+        for m in AppModel.query.filter(
+            AppModel.provider_type == "cloudflare_workers_ai"
+        ).all()
+    ]
+    if not cf_ids:
+        return {}
+    done = {
+        mid: c
+        for mid, c in db.session.query(
+            AppGeneration.model_id, func.count(AppGeneration.id)
+        )
+        .filter(
+            AppGeneration.model_id.in_(cf_ids),
+            AppGeneration.status == "done",
+            AppGeneration.created_at >= day_start,
+        )
+        .group_by(AppGeneration.model_id)
+        .all()
+    }
+    # آخرین 429 هر مدل جدا: 429 یک مدل نباید مدل دیگر را تمام‌شده
+    # نشان بدهد (مدل 9 در 2026-11-21 با وجود 2 موفقیت، فقط چون بعد از
+    # 429 مدل 8 موفقی نداشت، 0 نشان داده می‌شد).
+    last_429 = {
+        mid: ts
+        for mid, ts in db.session.query(
+            AppGeneration.model_id, func.max(AppGeneration.created_at)
+        )
+        .filter(
+            AppGeneration.model_id.in_(cf_ids),
+            AppGeneration.status == "failed",
+            AppGeneration.created_at >= day_start,
+            AppGeneration.error_message.like("%daily free allocation%"),
+        )
+        .group_by(AppGeneration.model_id)
+        .all()
+    }
+    last_done = {
+        mid: ts
+        for mid, ts in db.session.query(
+            AppGeneration.model_id, func.max(AppGeneration.created_at)
+        )
+        .filter(
+            AppGeneration.model_id.in_(cf_ids),
+            AppGeneration.status == "done",
+            AppGeneration.created_at >= day_start,
+        )
+        .group_by(AppGeneration.model_id)
+        .all()
+    }
+    attempts = {
+        mid: c
+        for mid, c in db.session.query(
+            AppGeneration.model_id, func.count(AppGeneration.id)
+        )
+        .filter(
+            AppGeneration.model_id.in_(cf_ids),
+            AppGeneration.created_at >= day_start,
+        )
+        .group_by(AppGeneration.model_id)
+        .all()
+    }
+    out = {}
+    for mid in cf_ids:
+        d = done.get(mid, 0)
+        m429 = last_429.get(mid)
+        exhausted = bool(
+            m429
+            and attempts.get(mid, 0) > 0
+            and (last_done.get(mid) is None or last_done[mid] <= m429)
+        )
+        out[mid] = {
+            "done_today": d,
+            "remaining_today": (
+                0 if exhausted else max(0, _CLOUDFLARE_DAILY_CAP_ESTIMATE - d)
+            ),
+            "exhausted": exhausted,
+            "reset_tehran": _CLOUDFLARE_RESET_TEHRAN,
+        }
+    return out
+
+
+@admin_bp.get("/admin/models")
+@require_admin
+def admin_list_models():
+    models = AppModel.query.order_by(AppModel.id).all()
+    quotas = _cloudflare_quotas()
+    out = []
+    for m in models:
+        d = _model_public(m)
+        if m.id in quotas:
+            d["quota"] = quotas[m.id]
+        out.append(d)
+    return jsonify(out)
+
+
+@admin_bp.patch("/admin/models/<int:model_id>")
+@require_admin
+def admin_update_model(model_id):
+    """فرم مدل ادمین خود اپ، مثل نورا: کلید write-only است؛ اگر api_key
+    فرستاده نشود، مقدار قبلی می‌ماند. __provider__ فقط از راه فیلدهای
+    base_url/api_key نوشته می‌شود، هرگز از راه config_json خام."""
+    m = AppModel.query.get(model_id)
+    if not m:
+        return jsonify({"error": "model not found"}), 404
+    body = request.json or {}
+    for field in (
+        "name",
+        "provider",
+        "provider_type",
+        "provider_model_name",
+        "pricing_type",
+        "tokenizer_encoding",
+        "description",
+        "default_max_output_tokens",
+        "max_prompt_chars",
+        "max_history_messages",
+        "max_history_tokens",
+    ):
+        if field in body:
+            setattr(m, field, body[field])
+    if "capability" in body and body["capability"] not in (
+        "generate_image",
+        "edit_image",
+        "image",
+    ):
+        return jsonify({"error": "invalid capability"}), 400
+    if body.get("capability") in ("generate_image", "edit_image", "image"):
+        m.capability = body["capability"]
+    if "is_active" in body:
+        m.is_active = bool(body["is_active"])
+        # شرط تک‌مدل برداشته شد (تصمیم مالک، 2026-11-11): همه‌ی مدل‌ها
+        # می‌توانند هم‌زمان فعال باشند؛ مدل اصلی و هدیه از راه دو
+        # سلکتور نقش در ادمین تعیین می‌شوند، نه با فعال/غیرفعال.
+    if "config_json" in body and isinstance(body["config_json"], dict):
+        incoming = {
+            k: v for k, v in body["config_json"].items() if k != _PROVIDER_CREDS_KEY
+        }
+        cfg = dict(m.config_json or {})
+        cfg.update(incoming)
+        m.config_json = cfg
+    if body.get("base_url") is not None or body.get("api_key"):
+        m.config_json = _store_provider_creds(
+            m.config_json, body.get("base_url"), body.get("api_key")
+        )
+        if body.get("base_url") is not None:
+            m.base_url = body["base_url"]
+    db.session.commit()
+    return jsonify(_model_public(m))
+
+
+# ---------------- public trends (home, no auth) ----------------
+
+
+@content_bp.get("/trends")
+def list_trends_public():
+    """ترندها برای خانه‌ی اپ؛ بدون احراز هویت (کاربر لاگین‌نکرده هم
+    خانه را می‌بیند). مرتب بر اساس sort_order؛ world_ids به ترتیب
+    sort_order عضویت (پس از مرتب‌سازی ادمین)، در صورت تساوی id ردیف.
+    شکل پاسخ مثل قبل است؛ فقط ترتیب idها عوض می‌شود."""
+    trends = AppTrend.query.order_by(AppTrend.sort_order, AppTrend.id).all()
+    out = []
+    for t in trends:
+        rows = (
+            AppTrendWorld.query.filter_by(trend_id=t.id)
+            .order_by(AppTrendWorld.sort_order, AppTrendWorld.id)
+            .all()
+        )
+        out.append(
+            {
+                "id": t.id,
+                "name": t.name,
+                "key": t.key,
+                "sort_order": t.sort_order,
+                "display_type": t.display_type,
+                # نسخه‌ی ۱۰، افزایشی: اپ‌های قدیمی نمی‌شناسند و دایره‌ی ساده نشان می‌دهند.
+                "show_ring": bool(t.show_ring),
+                "world_ids": [r.world_id for r in rows],
+            }
+        )
+    return jsonify(out)
+
+
+# ---------------- admin: trends ----------------
+# ترند مستقل + همگام‌سازی پرچم‌های دنیا: ۴ ترند seeded با key به
+# پرچم‌های is_*_trend دنیا وصل‌اند. بخش‌های خانه از روی پرچم‌ها
+# خوانده می‌شوند، پس attach/detach/delete ترند seeded و ذخیره‌ی
+# دنیا از راه فرم، هر دو طرف (پرچم و عضویت) را همگام نگه می‌دارند.
+
+SEEDED_TREND_FLAGS = {
+    "instagram": "is_instagram_trend",
+    "iranian": "is_iranian_trend",
+    "sport": "is_sport_trend",
+    "seasonal": "is_seasonal_trend",
+}
+
+
+def _trend_admin(t):
+    rows = (
+        AppTrendWorld.query.filter_by(trend_id=t.id)
+        .order_by(AppTrendWorld.sort_order, AppTrendWorld.id)
+        .all()
+    )
+    worlds = (
+        {w.id: w for w in AppWorld.query.filter(
+            AppWorld.id.in_([r.world_id for r in rows])
+        ).all()}
+        if rows
+        else {}
+    )
+    members = [
+        {"id": r.world_id, "name": worlds[r.world_id].name}
+        for r in rows
+        if r.world_id in worlds
+    ]
+    return {
+        "id": t.id,
+        "name": t.name,
+        "key": t.key,
+        "sort_order": t.sort_order,
+        "display_type": t.display_type,
+        "show_ring": bool(t.show_ring),
+        "created_at": t.created_at.isoformat() if t.created_at else None,
+        "world_ids": [m["id"] for m in members],
+        "worlds": members,
+        "member_count": len(members),
+    }
+
+
+def _valid_display_type(value):
+    return value in ("card", "round")
+
+
+def _next_trend_sort_order(trend_id):
+    """ترتیب عضویت تازه در یک ترند: یکی بعد از بزرگ‌ترین sort_order
+    فعلی (عضویت‌های قدیمی ترتیبشان را نگه می‌دارند)."""
+    max_order = (
+        db.session.query(db.func.max(AppTrendWorld.sort_order))
+        .filter(AppTrendWorld.trend_id == trend_id)
+        .scalar()
+    )
+    return 0 if max_order is None else max_order + 1
+
+
+def _sync_world_trend_memberships(world):
+    """عضویت‌های ۴ ترند seeded را با پرچم‌های فعلی دنیا همگام می‌کند.
+
+    فقط وقتی ردیف ترند seeded وجود دارد کاری می‌کند؛ نبودنش (پیش از
+    مهاجرت/seed) یعنی هیچ عضویتی ساخته/حذف نمی‌شود.
+    """
+    for key, flag in SEEDED_TREND_FLAGS.items():
+        trend = AppTrend.query.filter_by(key=key).first()
+        if not trend:
+            continue
+        member = AppTrendWorld.query.filter_by(
+            trend_id=trend.id, world_id=world.id
+        ).first()
+        if getattr(world, flag):
+            if member is None:
+                db.session.add(
+                    AppTrendWorld(
+                        trend_id=trend.id,
+                        world_id=world.id,
+                        sort_order=_next_trend_sort_order(trend.id),
+                    )
+                )
+        elif member is not None:
+            db.session.delete(member)
+
+
+def _set_world_trend_flag(world, trend_key, value):
+    flag = SEEDED_TREND_FLAGS.get(trend_key)
+    if flag:
+        setattr(world, flag, bool(value))
+
+
+@admin_bp.get("/admin/trends")
+@require_admin
+def admin_list_trends():
+    # ترتیب بخش‌ها: sort_order صعودی، بعد id (تعیین‌کننده برای تساوی‌ها).
+    # این همان ترتیبی است که GET /trends عمومی هم برمی‌گرداند.
+    trends = AppTrend.query.order_by(AppTrend.sort_order, AppTrend.id).all()
+    return jsonify([_trend_admin(t) for t in trends])
+
+
+@admin_bp.post("/admin/trends")
+@require_admin
+def admin_create_trend():
+    body = request.json or {}
+    if not (body.get("name") or "").strip():
+        return jsonify({"error": "name required"}), 400
+    display_type = body.get("display_type", "card")
+    if not _valid_display_type(display_type):
+        return jsonify({"error": "display_type must be card or round"}), 400
+    if body.get("sort_order") is None:
+        max_order = db.session.query(db.func.max(AppTrend.sort_order)).scalar()
+        sort_order = (max_order or 0) + 1
+    else:
+        try:
+            sort_order = int(body["sort_order"])
+        except (TypeError, ValueError):
+            return jsonify({"error": "sort_order must be int"}), 400
+    t = AppTrend(
+        name=body["name"].strip(),
+        key=None,
+        sort_order=sort_order,
+        display_type=display_type,
+        show_ring=bool(body.get("show_ring", True)),
+    )
+    db.session.add(t)
+    db.session.commit()
+    return jsonify(_trend_admin(t)), 201
+
+
+@admin_bp.put("/admin/trends/<int:trend_id>")
+@require_admin
+def admin_update_trend(trend_id):
+    t = AppTrend.query.get(trend_id)
+    if not t:
+        return jsonify({"error": "trend not found"}), 404
+    body = request.json or {}
+    if "name" in body:
+        if not (body["name"] or "").strip():
+            return jsonify({"error": "name required"}), 400
+        t.name = body["name"].strip()
+    if "display_type" in body:
+        if not _valid_display_type(body["display_type"]):
+            return jsonify({"error": "display_type must be card or round"}), 400
+        t.display_type = body["display_type"]
+    if "show_ring" in body:
+        t.show_ring = bool(body["show_ring"])
+    if "sort_order" in body:
+        try:
+            t.sort_order = int(body["sort_order"])
+        except (TypeError, ValueError):
+            return jsonify({"error": "sort_order must be int"}), 400
+    db.session.commit()
+    return jsonify(_trend_admin(t))
+
+
+@admin_bp.post("/admin/trends/<int:trend_id>/worlds")
+@require_admin
+def admin_trend_attach_world(trend_id):
+    t = AppTrend.query.get(trend_id)
+    if not t:
+        return jsonify({"error": "trend not found"}), 404
+    world = AppWorld.query.get((request.json or {}).get("world_id"))
+    if not world:
+        return jsonify({"error": "world not found"}), 404
+    if AppTrendWorld.query.filter_by(
+        trend_id=t.id, world_id=world.id
+    ).first() is None:
+        db.session.add(
+            AppTrendWorld(
+                trend_id=t.id,
+                world_id=world.id,
+                sort_order=_next_trend_sort_order(t.id),
+            )
+        )
+    _set_world_trend_flag(world, t.key, True)
+    db.session.commit()
+    return jsonify(_trend_admin(t))
+
+
+@admin_bp.post("/admin/trends/<int:trend_id>/order")
+@require_admin
+def admin_reorder_trend(trend_id):
+    """ذخیره‌ی ترتیب دنیاها داخل یک ترند (ادمین با کشیدن چیپ‌ها).
+    world_ids باید دقیقاً همه‌ی اعضا را یک بار فهرست کند."""
+    t = AppTrend.query.get(trend_id)
+    if not t:
+        return jsonify({"error": "trend not found"}), 404
+    body = request.json or {}
+    world_ids = body.get("world_ids")
+    if not isinstance(world_ids, list) or not all(
+        isinstance(x, int) for x in world_ids
+    ):
+        return jsonify({"error": "world_ids must be a list of ints"}), 400
+    members = AppTrendWorld.query.filter_by(trend_id=t.id).all()
+    member_ids = {m.world_id for m in members}
+    if set(world_ids) != member_ids or len(world_ids) != len(member_ids):
+        return jsonify(
+            {"error": "world_ids must list all members exactly once"}
+        ), 400
+    by_world = {m.world_id: m for m in members}
+    for index, wid in enumerate(world_ids):
+        by_world[wid].sort_order = index
+    db.session.commit()
+    return jsonify(_trend_admin(t))
+
+
+@admin_bp.delete("/admin/trends/<int:trend_id>/worlds/<int:world_id>")
+@require_admin
+def admin_trend_detach_world(trend_id, world_id):
+    t = AppTrend.query.get(trend_id)
+    if not t:
+        return jsonify({"error": "trend not found"}), 404
+    world = AppWorld.query.get(world_id)
+    if not world:
+        return jsonify({"error": "world not found"}), 404
+    member = AppTrendWorld.query.filter_by(
+        trend_id=t.id, world_id=world.id
+    ).first()
+    if member is not None:
+        db.session.delete(member)
+    _set_world_trend_flag(world, t.key, False)
+    db.session.commit()
+    return jsonify(_trend_admin(t))
+
+
+@admin_bp.delete("/admin/trends/<int:trend_id>")
+@require_admin
+def admin_delete_trend(trend_id):
+    t = AppTrend.query.get(trend_id)
+    if not t:
+        return jsonify({"error": "trend not found"}), 404
+    members = AppTrendWorld.query.filter_by(trend_id=t.id).all()
+    if t.key in SEEDED_TREND_FLAGS:
+        for m in members:
+            world = AppWorld.query.get(m.world_id)
+            if world:
+                _set_world_trend_flag(world, t.key, False)
+    for m in members:
+        db.session.delete(m)
+    db.session.delete(t)
+    db.session.commit()
+    return jsonify({"ok": True})
+
+
+# ---------------- admin: تازه‌های هفته ----------------
+# دخالت ادمین در فهرست خودکار تازه‌ها: pin = همیشه در تازه‌ها،
+# hide = هرگز در تازه‌ها. نبودن ردیف یعنی خودکار. اپ‌های قدیمی
+# پرچم‌های تازه‌ی /worlds را نمی‌شناسند و تازه‌ها را مثل قبل حساب
+# می‌کنند؛ اپ نسخه‌ی ۱۰ پرچم‌ها را اعمال می‌کند.
+
+
+@admin_bp.get("/admin/fresh")
+@require_admin
+def admin_list_fresh():
+    rows = AppFreshOverride.query.order_by(AppFreshOverride.world_id).all()
+    return jsonify(
+        [
+            {
+                "world_id": r.world_id,
+                "action": r.action,
+                "created_at": r.created_at.isoformat() if r.created_at else None,
+            }
+            for r in rows
+        ]
+    )
+
+
+@admin_bp.post("/admin/fresh")
+@require_admin
+def admin_set_fresh():
+    body = request.json or {}
+    action = body.get("action")
+    if action not in ("pin", "hide"):
+        return jsonify({"error": "action must be pin or hide"}), 400
+    world = AppWorld.query.get(body.get("world_id"))
+    if not world:
+        return jsonify({"error": "world not found"}), 404
+    row = AppFreshOverride.query.get(world.id)
+    if row is None:
+        row = AppFreshOverride(world_id=world.id, action=action)
+        db.session.add(row)
+    else:
+        row.action = action
+    db.session.commit()
+    return jsonify({"world_id": row.world_id, "action": row.action})
+
+
+@admin_bp.delete("/admin/fresh/<int:world_id>")
+@require_admin
+def admin_clear_fresh(world_id):
+    row = AppFreshOverride.query.get(world_id)
+    if row is not None:
+        db.session.delete(row)
+        db.session.commit()
+    return jsonify({"ok": True})
+
+
+# ---------------- admin: worlds ----------------
+
+
+def _world_admin(w):
+    return {
+        "id": w.id,
+        "name": w.name,
+        "slug": w.slug,
+        "category_id": w.category_id,
+        "sample_image_url": w.sample_image_url,
+        "hidden_prompt": w.hidden_prompt,
+        "model_id": w.model_id,
+        "coin_price": w.coin_price,
+        "is_featured": bool(w.is_featured),
+        "is_instagram_trend": bool(w.is_instagram_trend),
+        "is_iranian_trend": bool(w.is_iranian_trend),
+        "is_sport_trend": bool(w.is_sport_trend),
+        "is_seasonal_trend": bool(w.is_seasonal_trend),
+        "is_active": bool(w.is_active),
+        "sort_order": w.sort_order,
+    }
+
+
+@admin_bp.get("/admin/worlds")
+@require_admin
+def admin_list_worlds():
+    worlds = AppWorld.query.order_by(AppWorld.sort_order.desc(), AppWorld.id.desc()).all()
+    return jsonify([_world_admin(w) for w in worlds])
+
+
+@admin_bp.post("/admin/worlds")
+@require_admin
+def admin_create_world():
+    body = request.json or {}
+    for field in ("name", "slug", "hidden_prompt", "model_id"):
+        if not body.get(field):
+            return jsonify({"error": f"{field} required"}), 400
+    model = AppModel.query.get(body["model_id"])
+    if not model or model.kind != "image":
+        return jsonify({"error": "image model not found"}), 400
+    if AppWorld.query.filter_by(slug=body["slug"]).first():
+        return jsonify({"error": "slug exists"}), 409
+    w = AppWorld(
+        name=body["name"],
+        slug=body["slug"],
+        category_id=body.get("category_id"),
+        sample_image_url=body.get("sample_image_url"),
+        hidden_prompt=body["hidden_prompt"],
+        model_id=body["model_id"],
+        coin_price=body.get("coin_price", DEFAULT_IMAGE_COINS),
+        is_featured=bool(body.get("is_featured", False)),
+        is_instagram_trend=bool(body.get("is_instagram_trend", False)),
+        is_iranian_trend=bool(body.get("is_iranian_trend", False)),
+        is_sport_trend=bool(body.get("is_sport_trend", False)),
+        is_seasonal_trend=bool(body.get("is_seasonal_trend", False)),
+        is_active=bool(body.get("is_active", True)),
+        sort_order=body.get("sort_order", 0),
+    )
+    db.session.add(w)
+    db.session.flush()
+    _sync_world_trend_memberships(w)
+    db.session.commit()
+    return jsonify(_world_admin(w)), 201
+
+
+@admin_bp.patch("/admin/worlds/<int:world_id>")
+@require_admin
+def admin_update_world(world_id):
+    w = AppWorld.query.get(world_id)
+    if not w:
+        return jsonify({"error": "world not found"}), 404
+    body = request.json or {}
+    if "model_id" in body:
+        model = AppModel.query.get(body["model_id"])
+        if not model or model.kind != "image":
+            return jsonify({"error": "image model not found"}), 400
+    if body.get("slug"):
+        clash = AppWorld.query.filter_by(slug=body["slug"]).first()
+        if clash and clash.id != world_id:
+            return jsonify({"error": "slug exists"}), 409
+    for field in (
+        "name",
+        "slug",
+        "category_id",
+        "sample_image_url",
+        "hidden_prompt",
+        "model_id",
+        "coin_price",
+        "sort_order",
+    ):
+        if field in body:
+            setattr(w, field, body[field])
+    for field in ("is_featured", "is_instagram_trend", "is_iranian_trend", "is_sport_trend", "is_seasonal_trend", "is_active"):
+        if field in body:
+            setattr(w, field, bool(body[field]))
+    _sync_world_trend_memberships(w)
+    db.session.commit()
+    return jsonify(_world_admin(w))
+
+
+@admin_bp.delete("/admin/worlds/<int:world_id>")
+@require_admin
+def admin_delete_world(world_id):
+    w = AppWorld.query.get(world_id)
+    if not w:
+        return jsonify({"error": "world not found"}), 404
+    w.is_active = False
+    db.session.commit()
+    return jsonify({"ok": True})
+
+
+# ---------------- admin: packs ----------------
+
+
+def _pack_admin(p):
+    return {
+        "id": p.id,
+        "name": p.name,
+        "coins": p.coins,
+        "price_toman": p.price_toman,
+        "bazaar_sku": p.bazaar_sku,
+        "badge": p.badge,
+        "pack_type": p.pack_type,
+        "sort_order": p.sort_order,
+        "is_active": bool(p.is_active),
+        "gift_coins": p.gift_coins or 0,
+        "gift_scope": p.gift_scope or "every",
+        "original_price_toman": p.original_price_toman,
+        "bazaar_enabled": bool(getattr(p, "bazaar_enabled", True)),
+        "zibal_enabled": bool(getattr(p, "zibal_enabled", False)),
+        "show_fallback_button": bool(getattr(p, "show_fallback_button", False)),
+        "myket_enabled": bool(getattr(p, "myket_enabled", True)),
+        "myket_zibal_enabled": bool(getattr(p, "myket_zibal_enabled", False)),
+        "show_fallback_button_myket": bool(getattr(p, "show_fallback_button_myket", False)),
+    }
+
+
+def _original_price_value(value):
+    """قیمت اصلی نمایشی پک (نسخه‌ی ۱۸): None/خالی یعنی بدون تخفیف
+    نمایشی؛ عدد صحیح ≥ 0؛ ورودی بد → ValueError (ادمین 400 می‌گیرد)."""
+    if value is None or (isinstance(value, str) and value.strip() == ""):
+        return None
+    try:
+        v = int(value)
+    except (TypeError, ValueError):
+        raise ValueError("original_price_toman must be an integer or empty")
+    if v < 0:
+        raise ValueError("original_price_toman must be >= 0")
+    return v
+
+
+def _gift_coins_value(value):
+    """سکه‌ی هدیه: عدد صحیح ≥ 0؛ ورودی بد → 0."""
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _gift_scope_value(value):
+    """دامنه‌ی هدیه: فقط 'first' یا 'every'؛ ورودی بد → 'every'."""
+    return value if value in ("first", "every") else "every"
+
+
+@admin_bp.get("/admin/packs")
+@require_admin
+def admin_list_packs():
+    packs = AppCoinPack.query.order_by(AppCoinPack.sort_order, AppCoinPack.id).all()
+    return jsonify([_pack_admin(p) for p in packs])
+
+
+@admin_bp.post("/admin/packs")
+@require_admin
+def admin_create_pack():
+    body = request.json or {}
+    for field in ("coins", "price_toman", "bazaar_sku"):
+        if body.get(field) is None:
+            return jsonify({"error": f"{field} required"}), 400
+    if AppCoinPack.query.filter_by(bazaar_sku=body["bazaar_sku"]).first():
+        return jsonify({"error": "sku exists"}), 409
+    try:
+        original_price = _original_price_value(body.get("original_price_toman"))
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    p = AppCoinPack(
+        name=body.get("name", ""),
+        coins=body["coins"],
+        price_toman=body["price_toman"],
+        bazaar_sku=body["bazaar_sku"],
+        badge=body.get("badge"),
+        pack_type=body.get("pack_type"),
+        sort_order=body.get("sort_order", 0),
+        is_active=bool(body.get("is_active", True)),
+        gift_coins=_gift_coins_value(body.get("gift_coins", 0)),
+        gift_scope=_gift_scope_value(body.get("gift_scope", "every")),
+        original_price_toman=original_price,
+        bazaar_enabled=bool(body.get("bazaar_enabled", True)),
+        zibal_enabled=bool(body.get("zibal_enabled", False)),
+        show_fallback_button=bool(body.get("show_fallback_button", False)),
+        myket_enabled=bool(body.get("myket_enabled", True)),
+        myket_zibal_enabled=bool(body.get("myket_zibal_enabled", False)),
+        show_fallback_button_myket=bool(body.get("show_fallback_button_myket", False)),
+    )
+    db.session.add(p)
+    db.session.commit()
+    return jsonify(_pack_admin(p)), 201
+
+
+@admin_bp.patch("/admin/packs/<int:pack_id>")
+@require_admin
+def admin_update_pack(pack_id):
+    p = AppCoinPack.query.get(pack_id)
+    if not p:
+        return jsonify({"error": "pack not found"}), 404
+    body = request.json or {}
+    if body.get("bazaar_sku"):
+        clash = AppCoinPack.query.filter_by(bazaar_sku=body["bazaar_sku"]).first()
+        if clash and clash.id != pack_id:
+            return jsonify({"error": "sku exists"}), 409
+    for field in ("name", "coins", "price_toman", "bazaar_sku", "badge", "pack_type", "sort_order"):
+        if field in body:
+            setattr(p, field, body[field])
+    if "is_active" in body:
+        p.is_active = bool(body["is_active"])
+    if "gift_coins" in body:
+        p.gift_coins = _gift_coins_value(body["gift_coins"])
+    if "original_price_toman" in body:
+        try:
+            p.original_price_toman = _original_price_value(body["original_price_toman"])
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+    if "gift_scope" in body:
+        p.gift_scope = _gift_scope_value(body["gift_scope"])
+    if "bazaar_enabled" in body:
+        p.bazaar_enabled = bool(body["bazaar_enabled"])
+    if "zibal_enabled" in body:
+        p.zibal_enabled = bool(body["zibal_enabled"])
+    if "show_fallback_button" in body:
+        p.show_fallback_button = bool(body["show_fallback_button"])
+    if "myket_enabled" in body:
+        p.myket_enabled = bool(body["myket_enabled"])
+    if "myket_zibal_enabled" in body:
+        p.myket_zibal_enabled = bool(body["myket_zibal_enabled"])
+    if "show_fallback_button_myket" in body:
+        p.show_fallback_button_myket = bool(body["show_fallback_button_myket"])
+    db.session.commit()
+    return jsonify(_pack_admin(p))
+
+
+@admin_bp.delete("/admin/packs/<int:pack_id>")
+@require_admin
+def admin_delete_pack(pack_id):
+    p = AppCoinPack.query.get(pack_id)
+    if not p:
+        return jsonify({"error": "pack not found"}), 404
+    p.is_active = False
+    db.session.commit()
+    return jsonify({"ok": True})
+
+
+# ---------------- admin: gallery (fully separate) ----------------
+
+
+@admin_bp.get("/admin/gallery/pending")
+@require_admin
+def admin_gallery_pending():
+    rows = (
+        AppGallery.query.filter_by(status="pending")
+        .order_by(AppGallery.id)
+        .all()
+    )
+    # ردیف‌های مرده پنهان می‌شوند: عکسی که فایلش روی دیسک نیست.
+    if not current_app.config.get("S3_ENDPOINT"):
+        rows = [r for r in rows if not r.image_url or _upload_file_exists(r.image_url)]
+    out = []
+    for r in rows:
+        user = AppUser.query.get(r.user_id)
+        out.append(
+            {
+                "id": r.id,
+                "user_id": r.user_id,
+                "mobile": user.mobile if user else None,
+                "generation_id": r.generation_id,
+                "image_url": r.image_url,
+                "status": r.status,
+            }
+        )
+    return jsonify(out)
+
+
+@admin_bp.post("/admin/gallery/<int:row_id>/approve")
+@require_admin
+def admin_gallery_approve(row_id):
+    r = AppGallery.query.get(row_id)
+    if not r:
+        return jsonify({"error": "not found"}), 404
+    if r.status != "pending":
+        return jsonify({"error": "not pending"}), 409
+    r.status = "approved"
+    r.published_in_app = True
+    # گالری کاملاً جداست: هیچ کپی‌ای در نورا نوشته نمی‌شود.
+    r.reviewed_by_admin_id = _current_admin_id()
+    r.reviewed_at = datetime.datetime.utcnow()
+    r.rejection_reason = None
+    db.session.commit()
+    return jsonify({"id": r.id, "status": r.status, "published_in_app": True})
+
+
+@admin_bp.post("/admin/gallery/<int:row_id>/reject")
+@require_admin
+def admin_gallery_reject(row_id):
+    r = AppGallery.query.get(row_id)
+    if not r:
+        return jsonify({"error": "not found"}), 404
+    if r.status != "pending":
+        return jsonify({"error": "not pending"}), 409
+    body = request.json or {}
+    r.status = "rejected"
+    r.published_in_app = False
+    r.reviewed_by_admin_id = _current_admin_id()
+    r.reviewed_at = datetime.datetime.utcnow()
+    r.rejection_reason = (body.get("reason") or "").strip() or None
+    db.session.commit()
+    return jsonify({"id": r.id, "status": r.status})
+
+
+@admin_bp.post("/admin/gallery/<int:row_id>/requeue")
+@require_admin
+def admin_gallery_requeue(row_id):
+    """بازگردانی به صف انتظار (لغو تصمیم قبلی)."""
+    r = AppGallery.query.get(row_id)
+    if not r:
+        return jsonify({"error": "not found"}), 404
+    if r.status == "pending":
+        return jsonify({"error": "already pending"}), 409
+    r.status = "pending"
+    r.published_in_app = False
+    r.reviewed_by_admin_id = None
+    r.reviewed_at = None
+    r.rejection_reason = None
+    db.session.commit()
+    return jsonify({"id": r.id, "status": r.status})
+
+
+@admin_bp.post("/admin/gallery/<int:row_id>/publish-bale")
+@require_admin
+def admin_gallery_publish_bale(row_id):
+    """انتشار یک عکس تأییدشده‌ی گالری در کانال بله @iNourAi.
+
+    دکمه‌ی ادمین در «تاریخچه گالری»؛ فقط ردیف تأییدشده، هر ردیف حداکثر
+    یک بار (bale_published_at). کپشن: نام دنیا + «چهره‌ساز» + لینک بازار.
+    وضعیت انتشار فقط بعد از ارسال موفق ثبت می‌شود.
+    """
+    payload, status = _publish_gallery_row_to_bale(row_id)
+    return jsonify(payload), status
+
+
+def _publish_gallery_row_to_bale(row_id):
+    """منطق انتشار (جدا از HTTP تا بدون توکن ادمین هم قابل‌آزمایش باشد).
+
+    برمی‌گرداند (payload, status)."""
+    from urllib.parse import urlparse
+
+    r = AppGallery.query.get(row_id)
+    if not r:
+        return {"error": "not found"}, 404
+    if r.status != "approved":
+        return {"error": "only approved rows can be published to Bale"}, 409
+    if r.bale_published_at is not None:
+        return (
+            {
+                "error": "already published to Bale",
+                "bale_published_at": r.bale_published_at.isoformat(),
+                "bale_message_id": r.bale_message_id,
+            },
+            409,
+        )
+    # نام دنیا برای کپشن.
+    world_name = None
+    gen = AppGeneration.query.get(r.generation_id)
+    if gen is not None and gen.world_id:
+        w = AppWorld.query.get(gen.world_id)
+        world_name = w.name if w else None
+    caption = f"{world_name} — چهره‌ساز" if world_name else "چهره‌ساز"
+    caption = f"{caption}\nhttps://cafebazaar.ir/app/ir.inourai.newapp"
+    # فقط فایل لوکال روی همین سرور (مثل حذف ورودی‌ها).
+    if current_app.config.get("S3_ENDPOINT"):
+        return {"error": "S3-backed storage: bale publish not supported here"}, 400
+    parsed = urlparse(r.image_url or "")
+    if parsed.netloc not in ("", "chehre.inourai.ir", "171.22.25.152:5001") or not parsed.path.startswith(
+        "/static/uploads/"
+    ):
+        return {"error": "only local upload files can be published to Bale"}, 400
+    filename = os.path.basename(parsed.path)
+    if not filename or filename in (".", "..") or "/" in filename or "\\" in filename:
+        return {"error": "bad filename"}, 400
+    uploads_dir = os.path.realpath(os.path.join(current_app.static_folder, "uploads"))
+    path = os.path.realpath(os.path.join(uploads_dir, filename))
+    if os.path.commonpath([path, uploads_dir]) != uploads_dir:
+        return {"error": "bad path"}, 400
+    if not os.path.exists(path):
+        return {"error": "image file not found on server"}, 404
+    with open(path, "rb") as f:
+        photo_bytes = f.read()
+    try:
+        message_id = bale_svc.send_photo_to_channel(photo_bytes, caption)
+    except bale_svc.BaleNotConfigured:
+        return {"error": "bale bot token not configured"}, 503
+    except bale_svc.BaleSendError as exc:
+        return {"error": str(exc)}, 502
+    r.bale_published_at = datetime.datetime.utcnow()
+    r.bale_message_id = message_id
+    db.session.commit()
+    return (
+        {
+            "id": r.id,
+            "bale_published_at": r.bale_published_at.isoformat(),
+            "bale_message_id": r.bale_message_id,
+        },
+        200,
+    )
+
+
+@admin_bp.delete("/admin/gallery/<int:row_id>")
+@require_admin
+def admin_gallery_delete(row_id):
+    r = AppGallery.query.get(row_id)
+    if not r:
+        return jsonify({"error": "not found"}), 404
+    db.session.delete(r)
+    db.session.commit()
+    return jsonify({"ok": True})
+
+
+@admin_bp.get("/admin/generations")
+@require_admin
+def admin_list_generations():
+    """همه‌ی تولیدهای کاربران، جدیدترین اول (برای تب «همه‌ی تولیدها»ی ادمین)."""
+    # نسخه‌ی ۱۳: تولیدهای done که خروجی‌شان حذف شده (output_url خالی)
+    # نشان داده نمی‌شوند — عکس رفته و «تمام شده» گمراه‌کننده است.
+    # queued/processing (هنوز در پرواز، output_url خالی) و failedها
+    # همچنان نشان داده می‌شوند.
+    query = AppGeneration.query.filter(
+        AppGeneration.status != "failed",
+        or_(
+            AppGeneration.status != "done",
+            AppGeneration.output_url.isnot(None),
+        ),
+    ).order_by(AppGeneration.id.desc())
+    # اول همه‌ی ردیف‌ها خوانده و فیلتر می‌شوند، بعد صفحه‌بندی می‌شود تا
+    # total فقط ردیف‌های دیده‌شده را بشمارد (فیلتر بعد از _paginate
+    # صفحه‌ها را کوتاه و total را غلط می‌کرد).
+    rows = query.all()
+    # ردیف‌های مرده پنهان می‌شوند: خروجی‌ای که فایلش روی دیسک نیست
+    # (حذف‌شده) نشان داده نمی‌شود. خروجیِ None (در صف/در حال پردازش)
+    # مثل قبل می‌ماند.
+    if not current_app.config.get("S3_ENDPOINT"):
+        rows = [
+            r
+            for r in rows
+            if r.output_url is None or _upload_file_exists(r.output_url)
+        ]
+    rows, meta = _paginate_list(rows)
+    users = {u.id: u.mobile for u in AppUser.query.all()}
+    bazaar_ids = {u.id: u.bazaar_account_id for u in AppUser.query.all()}
+    worlds = {w.id: w.name for w in AppWorld.query.all()}
+    models = {m.id: m.name for m in AppModel.query.all()}
+    # نوع تولید (رایگان/پولی) از روی دفتر سکه: سطر spend یعنی پولی، نبودنش
+    # یعنی رایگان — همان قانونی که بازپرداخت و پاکسازی ۲۴ ساعته استفاده می‌کنند.
+    spent_ids = {
+        row[0]
+        for row in db.session.query(AppCoinLedger.ref_id)
+        .filter(
+            AppCoinLedger.ref_type == "generation",
+            AppCoinLedger.ref_id.in_([r.id for r in rows]),
+            AppCoinLedger.reason == "spend",
+        )
+        .all()
+    }
+    # در نگارخانه رفته یا نه — یک پرس‌وجوی IN برای کل صفحه.
+    gallery_ids = {
+        row[0]
+        for row in db.session.query(AppGallery.generation_id)
+        .filter(AppGallery.generation_id.in_([r.id for r in rows]))
+        .all()
+    }
+    out = []
+    for r in rows:
+        out.append(
+            {
+                "id": r.id,
+                "user_id": r.user_id,
+                "mobile": users.get(r.user_id),
+                "bazaar_account_id": bazaar_ids.get(r.user_id),
+                "world": worlds.get(r.world_id),
+                "model": models.get(r.model_id),
+                "status": r.status,
+                "coin_cost": r.coin_cost,
+                "is_free": r.id not in spent_ids,
+                "in_gallery": r.id in gallery_ids,
+                "output_url": r.output_url,
+                "created_at": r.created_at.isoformat() if r.created_at else None,
+            }
+        )
+    return jsonify({"items": out, **meta})
+
+
+@admin_bp.delete("/admin/generations/<int:gen_id>/output")
+@require_admin
+def admin_delete_generation_output(gen_id):
+    """حذف فیزیکی عکس خروجی یک تولید از روی سرور + خالی‌کردن output_url.
+    رکورد، تاریخچه و سکه دست نمی‌خورند. مثل حذف ورودی‌ها، ولی برای خروجی.
+    اگر تولید در نگارخانه منتشر شده باشد، حذف نمی‌شود (گالری به همان فایل
+    لینک دارد)؛ اول از نگارخانه حذفش کن."""
+    from urllib.parse import urlparse
+
+    gen = AppGeneration.query.get(gen_id)
+    if not gen:
+        return jsonify({"error": "not found"}), 404
+    if gen.status in ("processing", "queued"):
+        return jsonify({"error": "generation in flight"}), 409
+    if not gen.output_url:
+        return jsonify({"ok": True, "deleted_file": False})
+    if current_app.config.get("S3_ENDPOINT"):
+        return jsonify({"error": "S3-backed storage: file delete not supported here"}), 400
+    parsed = urlparse(gen.output_url)
+    if parsed.netloc not in ("", "chehre.inourai.ir", "171.22.25.152:5001") or not parsed.path.startswith(
+        "/static/uploads/"
+    ):
+        return jsonify({"error": "only local upload files can be deleted"}), 400
+    filename = os.path.basename(parsed.path)
+    if not filename or filename in (".", "..") or "/" in filename or "\\" in filename:
+        return jsonify({"error": "bad filename"}), 400
+    if AppGallery.query.filter_by(generation_id=gen.id).first():
+        return jsonify({"error": "در نگارخانه منتشر شده؛ اول از نگارخانه حذفش کن"}), 409
+    uploads_dir = os.path.realpath(os.path.join(current_app.static_folder, "uploads"))
+    path = os.path.realpath(os.path.join(uploads_dir, filename))
+    if os.path.commonpath([path, uploads_dir]) != uploads_dir:
+        return jsonify({"error": "bad path"}), 400
+    deleted_file = False
+    if os.path.exists(path):
+        os.unlink(path)
+        deleted_file = True
+    gen.output_url = None
+    db.session.commit()
+    return jsonify({"ok": True, "deleted_file": deleted_file})
+
+
+@admin_bp.get("/admin/inputs")
+@require_admin
+def admin_list_inputs():
+    """عکس‌های ورودی کاربران (سلفی‌ها)، جدیدترین اول — برای تب «ورودی‌ها»ی ادمین.
+    هر ردیف یک آدرس ورودی متمایز است با شمار استفاده (تعداد نسل‌هایی که از آن
+    استفاده کرده‌اند). فقط آدرس است؛ فایل روی دیسک خود سرور است."""
+    grouped = (
+        db.session.query(
+            AppGeneration.input_url.label("input_url"),
+            AppGeneration.user_id.label("user_id"),
+            func.count(AppGeneration.id).label("uses"),
+            func.min(AppGeneration.created_at).label("first_used"),
+            func.max(AppGeneration.created_at).label("last_used"),
+        )
+        .filter(AppGeneration.input_url.isnot(None))
+        .group_by(AppGeneration.input_url, AppGeneration.user_id)
+        .order_by(func.max(AppGeneration.created_at).desc())
+    )
+    try:
+        page = max(int(request.args.get("page", 1)), 1)
+    except ValueError:
+        page = 1
+    try:
+        page_size = min(max(int(request.args.get("page_size", 50)), 1), 200)
+    except ValueError:
+        page_size = 50
+    total = db.session.query(func.count()).select_from(grouped.subquery()).scalar()
+    rows = grouped.offset((page - 1) * page_size).limit(page_size).all()
+    users = {u.id: u.mobile for u in AppUser.query.all()}
+    bazaar_ids = {u.id: u.bazaar_account_id for u in AppUser.query.all()}
+    items = [
+        {
+            "input_url": r.input_url,
+            "user_id": r.user_id,
+            "mobile": users.get(r.user_id),
+            "bazaar_account_id": bazaar_ids.get(r.user_id),
+            "uses": r.uses,
+            "first_used": r.first_used.isoformat() if r.first_used else None,
+            "last_used": r.last_used.isoformat() if r.last_used else None,
+        }
+        for r in rows
+    ]
+    usages = (
+        db.session.query(func.count(AppGeneration.id))
+        .filter(AppGeneration.input_url.isnot(None))
+        .scalar()
+    )
+    users_count = (
+        db.session.query(func.count(func.distinct(AppGeneration.user_id)))
+        .filter(AppGeneration.input_url.isnot(None))
+        .scalar()
+    )
+    return jsonify(
+        {
+            "items": items,
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+            "totals": {
+                "distinct_inputs": total,
+                "usages": usages,
+                "users": users_count,
+            },
+        }
+    )
+
+
+class _InputDeleteError(ValueError):
+    """خطای حذف یک ورودی، با کد وضعیت HTTP خودش."""
+
+    def __init__(self, message, status):
+        super().__init__(message)
+        self.status = status
+
+
+def _delete_one_input(input_url):
+    """حذف فیزیکی یک عکس ورودی + خالی‌کردن آدرس آن در نسل‌ها؛
+    همان منطق تک‌تک که حذف گروهی هم برای هر آدرس صدا می‌زند.
+    برمی‌گرداند (deleted_file, nulled)؛ خطا → _InputDeleteError."""
+    from urllib.parse import urlparse
+
+    input_url = (input_url or "").strip()
+    if not input_url:
+        raise _InputDeleteError("input_url required", 400)
+    if current_app.config.get("S3_ENDPOINT"):
+        raise _InputDeleteError("S3-backed storage: file delete not supported here", 400)
+    parsed = urlparse(input_url)
+    if parsed.netloc not in ("", "chehre.inourai.ir", "171.22.25.152:5001") or not parsed.path.startswith(
+        "/static/uploads/"
+    ):
+        raise _InputDeleteError("only local upload files can be deleted", 400)
+    filename = os.path.basename(parsed.path)
+    if not filename or filename in (".", "..") or "/" in filename or "\\" in filename:
+        raise _InputDeleteError("bad filename", 400)
+    busy = AppGeneration.query.filter(
+        AppGeneration.input_url == input_url,
+        AppGeneration.status.in_(["processing", "queued"]),
+    ).first()
+    if busy:
+        raise _InputDeleteError("input in use by an in-flight generation", 409)
+    uploads_dir = os.path.realpath(os.path.join(current_app.static_folder, "uploads"))
+    path = os.path.realpath(os.path.join(uploads_dir, filename))
+    if os.path.commonpath([path, uploads_dir]) != uploads_dir:
+        raise _InputDeleteError("bad path", 400)
+    deleted_file = False
+    if os.path.exists(path):
+        os.unlink(path)
+        deleted_file = True
+    nulled = AppGeneration.query.filter(AppGeneration.input_url == input_url).update(
+        {"input_url": None}
+    )
+    db.session.commit()
+    return deleted_file, nulled
+
+
+@admin_bp.delete("/admin/inputs")
+@require_admin
+def admin_delete_input():
+    """حذف فیزیکی یک عکس ورودی از روی سرور + خالی‌کردن آدرس آن در نسل‌ها.
+    خروجی‌ها، تاریخچه و سکه دست نمی‌خورند. قانون عدم حذف فقط شامل عکس‌های
+    تولیدشده است، نه ورودی‌های کاربر."""
+    data = request.get_json(silent=True) or {}
+    try:
+        deleted_file, nulled = _delete_one_input(data.get("input_url"))
+    except _InputDeleteError as exc:
+        return jsonify({"error": str(exc)}), exc.status
+    return jsonify({"ok": True, "deleted_file": deleted_file, "nulled": nulled})
+
+
+@admin_bp.delete("/admin/inputs/bulk")
+@require_admin
+def admin_bulk_delete_inputs():
+    """حذف گروهی عکس‌های ورودی (همان منطق تک‌تک، برای هر آدرس):
+    فایل از روی سرور پاک می‌شود + آدرس در نسل‌ها خالی می‌شود؛
+    ورودیِ در حال ساخت (processing/queued) یا آدرس بد رد می‌شود و در
+    skipped می‌آید؛ بقیه پاک می‌شوند. خروجی‌ها دست نمی‌خورند.
+    ورودی: {"input_urls": [...]} یا {"all": true} برای همه‌ی ورودی‌ها."""
+    body = request.get_json(silent=True) or {}
+    if body.get("all") is True:
+        urls = [
+            row[0]
+            for row in db.session.query(AppGeneration.input_url)
+            .filter(AppGeneration.input_url.isnot(None))
+            .distinct()
+            .all()
+        ]
+    else:
+        urls = body.get("input_urls") or []
+        if not urls:
+            return jsonify({"error": "input_urls required"}), 400
+    deleted = 0
+    skipped = []
+    for url in urls:
+        try:
+            _delete_one_input(url)
+            deleted += 1
+        except _InputDeleteError as exc:
+            skipped.append({"input_url": url, "reason": str(exc)})
+    return jsonify({"ok": True, "deleted": deleted, "skipped": skipped})
+
+
+def _uploads_dir():
+    """مسیر واقعی پوشه‌ی آپلودها زیر static."""
+    return os.path.realpath(os.path.join(current_app.static_folder, "uploads"))
+
+
+def _upload_file_exists(url):
+    """True اگر فایلِ تصویرِ URL روی دیسک لوکال موجود باشد.
+
+    فقط برای URLهای لوکالِ static/uploads بررسی می‌شود؛ URL خالی،
+    خارجی، یا غیر uploads مثل قبل True برمی‌گردد (فیلتر نمی‌شود).
+    فقط خواندنی است — چیزی پاک نمی‌کند.
+    """
+    if not url:
+        return True
+    from urllib.parse import urlparse
+
+    parsed = urlparse(url)
+    if parsed.netloc not in ("", "chehre.inourai.ir", "171.22.25.152:5001"):
+        return True
+    if not parsed.path.startswith("/static/uploads/"):
+        return True
+    return os.path.exists(os.path.join(_uploads_dir(), os.path.basename(parsed.path)))
+
+
+def _referenced_upload_basenames():
+    """نام فایل‌هایی از static/uploads که جایی ارجاع شده‌اند:
+    ورودی و خروجی نسل‌ها + عکس گالری."""
+    from urllib.parse import urlparse
+
+    names = set()
+    for column in (
+        AppGeneration.input_url,
+        AppGeneration.output_url,
+        AppGallery.image_url,
+    ):
+        for (url,) in (
+            db.session.query(column).filter(column.isnot(None)).all()
+        ):
+            if not url:
+                continue
+            parsed = urlparse(url)
+            if parsed.netloc not in (
+                "",
+                "chehre.inourai.ir",
+                "171.22.25.152:5001",
+            ):
+                continue
+            if not parsed.path.startswith("/static/uploads/"):
+                continue
+            names.add(os.path.basename(parsed.path))
+    return names
+
+
+def _orphan_upload_files(uploads_dir, referenced, older_than_s=3600):
+    """فایل‌های یتیم زیر uploads: قدیمی‌تر از آستانه و بدون ارجاع.
+    فقط فایل‌های مستقیم زیر پوشه؛ زیردایرکتوری لمس نمی‌شود.
+    برمی‌گرداند لیستی از (نام، حجم، mtime)."""
+    import stat
+    import time
+
+    now = time.time()
+    found = []
+    try:
+        entries = os.listdir(uploads_dir)
+    except OSError:
+        return found
+    for name in entries:
+        if name in referenced:
+            continue
+        path = os.path.join(uploads_dir, name)
+        try:
+            st = os.stat(path)
+        except OSError:
+            continue
+        if not stat.S_ISREG(st.st_mode):
+            continue
+        if now - st.st_mtime < older_than_s:
+            continue
+        found.append((name, st.st_size, st.st_mtime))
+    return found
+
+
+@admin_bp.get("/admin/inputs/orphans")
+@require_admin
+def admin_list_orphan_inputs():
+    """شمارش فایل‌های ورودی یتیم (آپلود شده ولی به هیچ نسلی وصل نیست)؛
+    فقط شمارش — چیزی پاک نمی‌شود. فایل‌های زیر ۱ ساعت حساب نمی‌شوند."""
+    if current_app.config.get("S3_ENDPOINT"):
+        return jsonify(
+            {"error": "S3-backed storage: orphan scan not supported here"}
+        ), 400
+    files = _orphan_upload_files(_uploads_dir(), _referenced_upload_basenames())
+    return jsonify(
+        {
+            "ok": True,
+            "count": len(files),
+            "bytes": sum(size for _, size, _ in files),
+            "files": [
+                {
+                    "name": name,
+                    "url": "/static/uploads/" + name,
+                    "bytes": size,
+                    "mtime": mtime,
+                }
+                for name, size, mtime in files
+            ],
+        }
+    )
+
+
+@admin_bp.delete("/admin/inputs/orphans")
+@require_admin
+def admin_delete_orphan_inputs():
+    """حذف فایل‌های ورودی یتیم (همان قانون شمارش، دوباره موقع حذف
+    محاسبه می‌شود)؛ فایل‌های زیر ۱ ساعت هرگز پاک نمی‌شوند."""
+    if current_app.config.get("S3_ENDPOINT"):
+        return jsonify(
+            {"error": "S3-backed storage: orphan delete not supported here"}
+        ), 400
+    uploads_dir = _uploads_dir()
+    files = _orphan_upload_files(uploads_dir, _referenced_upload_basenames())
+    deleted = 0
+    freed = 0
+    for name, size, _mtime in files:
+        path = os.path.realpath(os.path.join(uploads_dir, name))
+        if os.path.commonpath([path, uploads_dir]) != uploads_dir:
+            continue
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            continue
+        deleted += 1
+        freed += size
+    return jsonify({"ok": True, "deleted": deleted, "bytes": freed})
+
+
+# ---------------- admin: categories ----------------
+
+
+def _category_admin(c):
+    return {
+        "id": c.id,
+        "name": c.name,
+        "slug": c.slug,
+        "sort_order": c.sort_order,
+        "is_active": bool(c.is_active),
+    }
+
+
+@admin_bp.get("/admin/categories")
+@require_admin
+def admin_list_categories():
+    cats = AppCategory.query.order_by(AppCategory.sort_order, AppCategory.id).all()
+    return jsonify([_category_admin(c) for c in cats])
+
+
+@admin_bp.post("/admin/categories")
+@require_admin
+def admin_create_category():
+    body = request.json or {}
+    if not body.get("name") or not body.get("slug"):
+        return jsonify({"error": "name and slug required"}), 400
+    if AppCategory.query.filter_by(slug=body["slug"]).first():
+        return jsonify({"error": "slug exists"}), 409
+    c = AppCategory(
+        name=body["name"],
+        slug=body["slug"],
+        sort_order=body.get("sort_order", 0),
+        is_active=bool(body.get("is_active", True)),
+    )
+    db.session.add(c)
+    db.session.commit()
+    return jsonify(_category_admin(c)), 201
+
+
+@admin_bp.patch("/admin/categories/<int:category_id>")
+@require_admin
+def admin_update_category(category_id):
+    c = AppCategory.query.get(category_id)
+    if not c:
+        return jsonify({"error": "category not found"}), 404
+    body = request.json or {}
+    if body.get("slug"):
+        clash = AppCategory.query.filter_by(slug=body["slug"]).first()
+        if clash and clash.id != category_id:
+            return jsonify({"error": "slug exists"}), 409
+    for field in ("name", "slug", "sort_order"):
+        if field in body:
+            setattr(c, field, body[field])
+    if "is_active" in body:
+        c.is_active = bool(body["is_active"])
+    db.session.commit()
+    return jsonify(_category_admin(c))
+
+
+@admin_bp.delete("/admin/categories/<int:category_id>")
+@require_admin
+def admin_delete_category(category_id):
+    c = AppCategory.query.get(category_id)
+    if not c:
+        return jsonify({"error": "category not found"}), 404
+    if AppWorld.query.filter_by(category_id=category_id).first():
+        return jsonify({"error": "category in use by worlds"}), 409
+    db.session.delete(c)
+    db.session.commit()
+    return jsonify({"ok": True})
+
+
+# ---------------- admin: settings ----------------
+
+
+@admin_bp.get("/admin/settings")
+@require_admin
+def admin_list_settings():
+    rows = AppSetting.query.order_by(AppSetting.key).all()
+    return jsonify([{"key": r.key, "value": r.value} for r in rows])
+
+
+@admin_bp.patch("/admin/settings")
+@require_admin
+def admin_update_settings():
+    body = request.json or {}
+    if not body.get("key") or body.get("value") is None:
+        return jsonify({"error": "key and value required"}), 400
+    if body["key"] in (
+        "main_image_model_id",
+        "gift_image_model_id",
+        "gift_image_model_id_2",
+        "main_image_model_id_2",
+    ):
+        # نقش‌های مدل فقط id یک مدل ویرایش تصویر فعال را می‌پذیرند؛
+        # مقدار خالی یعنی پاک‌کردن نقش (برگشت به رفتار پیش‌فرض).
+        val = str(body["value"]).strip()
+        if val == "":
+            row = AppSetting.query.get(body["key"])
+            if row:
+                db.session.delete(row)
+                db.session.commit()
+            return jsonify({"key": body["key"], "value": ""})
+        try:
+            mid = int(val)
+        except (TypeError, ValueError):
+            return jsonify({"error": "model id must be an integer"}), 400
+        m = AppModel.query.get(mid)
+        if (
+            not m
+            or m.kind != "image"
+            or m.capability != "edit_image"
+            or not m.is_active
+        ):
+            return jsonify({"error": "model not found or not active"}), 400
+        if body["key"] == "main_image_model_id_2":
+            # مدل پولی دوم (v19) باید از مدل اصلی متفاوت باشد؛ وگرنه
+            # تلاش مجدد همان مدلِ خطاداده است. (ورکر هم موقع اجرا
+            # همین را چک می‌کند — اگر مدل اصلی بعداً عوض شد.)
+            main_row = AppSetting.query.get("main_image_model_id")
+            if main_row is not None:
+                try:
+                    main_mid = int(str(main_row.value).strip())
+                except (TypeError, ValueError):
+                    main_mid = None
+                if main_mid == mid:
+                    return jsonify(
+                        {"error": "fallback model must differ from main model"}
+                    ), 400
+        body["value"] = str(mid)
+    if body["key"] in ("min_app_version_code", "min_app_version_code_myket"):
+        # حداقل نسخه‌ی اپ برای پاپ‌آپ به‌روزرسانی (نسخه‌ی ۱۳؛ مایکت جدا
+        # از v19): عدد صحیح نامنفی؛ مقدار خالی یعنی خاموش (ردیف حذف
+        # می‌شود، مثل نقش‌های مدل).
+        val = str(body["value"]).strip()
+        if val == "":
+            row = AppSetting.query.get(body["key"])
+            if row:
+                db.session.delete(row)
+                db.session.commit()
+            return jsonify({"key": body["key"], "value": ""})
+        try:
+            version = int(val)
+        except (TypeError, ValueError):
+            return jsonify({"error": f"{body['key']} must be an integer"}), 400
+        if version < 0:
+            return jsonify({"error": f"{body['key']} must be >= 0"}), 400
+        body["value"] = str(version)
+    row = AppSetting.query.get(body["key"])
+    if row:
+        row.value = str(body["value"])
+    else:
+        row = AppSetting(key=body["key"], value=str(body["value"]))
+        db.session.add(row)
+    db.session.commit()
+    return jsonify({"key": row.key, "value": row.value})
+
+
+# ---------------- admin: users ----------------
+
+
+def _user_admin(u):
+    return {
+        "id": u.id,
+        "mobile": u.mobile,
+        "bazaar_account_id": u.bazaar_account_id,
+        "name": u.name,
+        "status": u.status,
+        "store": u.store,
+        "free_image_credits": u.free_image_credits,
+        "free_voice_credits": u.free_voice_credits,
+        "balance": coins_svc.get_balance(u),
+        "last_login_at": u.last_login_at.isoformat() if u.last_login_at else None,
+        "created_at": u.created_at.isoformat() if u.created_at else None,
+    }
+
+
+@admin_bp.get("/admin/users")
+@require_admin
+def admin_list_users():
+    query = AppUser.query
+    search = (request.args.get("search") or "").strip()
+    if search:
+        if search.isdigit():
+            query = query.filter(
+                or_(
+                    AppUser.mobile.like(f"%{search}%"),
+                    AppUser.id == int(search),
+                )
+            )
+        else:
+            query = query.filter(AppUser.mobile.like(f"%{search}%"))
+    is_active = request.args.get("is_active")
+    if is_active == "true":
+        query = query.filter_by(status="active")
+    elif is_active == "false":
+        query = query.filter_by(status="blocked")
+    store = request.args.get("store")
+    if store in ("bazaar", "myket"):
+        query = query.filter_by(store=store)
+    query = query.order_by(AppUser.id.desc())
+    users, meta = _paginate(query)
+    return jsonify({"items": [_user_admin(u) for u in users], **meta})
+
+
+@admin_bp.get("/admin/users/<int:user_id>")
+@require_admin
+def admin_get_user(user_id):
+    """جزئیات کاربر، مثل نورا: تولیدها + دفتر سکه + گالری."""
+    u = AppUser.query.get(user_id)
+    if not u:
+        return jsonify({"error": "user not found"}), 404
+    worlds = {w.id: w.name for w in AppWorld.query.all()}
+    models = {m.id: m.name for m in AppModel.query.all()}
+    gens = (
+        AppGeneration.query.filter_by(user_id=u.id)
+        .filter(AppGeneration.status != "failed")
+        .order_by(AppGeneration.id.desc())
+        .all()
+    )
+    failed_gens = (
+        AppGeneration.query.filter_by(user_id=u.id, status="failed")
+        .order_by(AppGeneration.id.desc())
+        .limit(20)
+        .all()
+    )
+    ledger = (
+        AppCoinLedger.query.filter_by(user_id=u.id)
+        .order_by(AppCoinLedger.id.desc())
+        .all()
+    )
+    gallery = (
+        AppGallery.query.filter_by(user_id=u.id)
+        .order_by(AppGallery.id.desc())
+        .all()
+    )
+    # ردیف‌های مرده پنهان می‌شوند (مثل نگارخانه‌ی عمومی).
+    if not current_app.config.get("S3_ENDPOINT"):
+        gens = [
+            g for g in gens if g.output_url is None or _upload_file_exists(g.output_url)
+        ]
+        gallery = [
+            r for r in gallery if not r.image_url or _upload_file_exists(r.image_url)
+        ]
+    # سقف ۲۰ روی لیستِ فیلترشده اعمال می‌شود تا ردیف‌های مرده جای
+    # ردیف‌های سالم را در ۲۰ تای اول نگیرند.
+    gens = gens[:20]
+    gallery = gallery[:20]
+    return jsonify(
+        {
+            **_user_admin(u),
+            "generations": [
+                {
+                    "id": g.id,
+                    "kind": g.kind,
+                    "world": worlds.get(g.world_id),
+                    "model": models.get(g.model_id),
+                    "status": g.status,
+                    "coin_cost": g.coin_cost,
+                    "charged": bool(g.charged),
+                    "output_url": g.output_url,
+                    "created_at": g.created_at.isoformat() if g.created_at else None,
+                }
+                for g in gens
+            ],
+            "failed_generations": [
+                {
+                    "id": g.id,
+                    "world": worlds.get(g.world_id),
+                    "created_at": g.created_at.isoformat() if g.created_at else None,
+                }
+                for g in failed_gens
+            ],
+            "ledger": [
+                {
+                    "id": r.id,
+                    "delta": r.delta,
+                    "reason": r.reason,
+                    "ref_type": r.ref_type,
+                    "ref_id": r.ref_id,
+                    "created_at": r.created_at.isoformat() if r.created_at else None,
+                }
+                for r in ledger
+            ],
+            "gallery": [
+                {
+                    "id": r.id,
+                    "image_url": r.image_url,
+                    "status": r.status,
+                    "published_in_app": bool(r.published_in_app),
+                }
+                for r in gallery
+            ],
+        }
+    )
+
+
+@admin_bp.post("/admin/users/<int:user_id>/coin-adjust")
+@require_admin
+def admin_user_coin_adjust(user_id):
+    """تعدیل دستی سکه، مثل wallet-adjustment نورا."""
+    u = AppUser.query.get(user_id)
+    if not u:
+        return jsonify({"error": "user not found"}), 404
+    body = request.json or {}
+    try:
+        delta = int(body.get("delta"))
+    except (TypeError, ValueError):
+        return jsonify({"error": "delta (int) required"}), 400
+    if delta == 0 or abs(delta) > 100000:
+        return jsonify({"error": "delta must be non-zero and within 100000"}), 400
+    try:
+        balance = coins_svc.adjust_coins(
+            u, delta, reason=(str(body.get("reason") or "admin")[:200])
+        )
+    except ValueError:
+        return jsonify({"error": "insufficient balance"}), 400
+    return jsonify({"id": u.id, "balance": balance})
+
+
+@admin_bp.post("/admin/users/<int:user_id>/gift-image")
+@require_admin
+def admin_user_gift_image(user_id):
+    """هدیه‌ی دستی ۱ تصویر رایگان به کاربر (دکمه‌ی «هدیه» در لیست کاربران)."""
+    u = AppUser.query.get(user_id)
+    if not u:
+        return jsonify({"error": "user not found"}), 404
+    u.free_image_credits = (u.free_image_credits or 0) + 1
+    db.session.add(u)
+    db.session.commit()
+    return jsonify({"id": u.id, "free_image_credits": u.free_image_credits})
+
+
+@admin_bp.patch("/admin/users/<int:user_id>")
+@require_admin
+def admin_update_user(user_id):
+    """مسدود/رفع مسدود کاربر."""
+    u = AppUser.query.get(user_id)
+    if not u:
+        return jsonify({"error": "user not found"}), 404
+    body = request.json or {}
+    if "status" in body:
+        if body["status"] not in ("active", "blocked"):
+            return jsonify({"error": "status must be active or blocked"}), 400
+        u.status = body["status"]
+    db.session.commit()
+    return jsonify({"id": u.id, "status": u.status})
+
+
+# ---------------- admin: auth (ورود یوزر/پسورد) ----------------
+# توکن env همچنان راه ورود اصلی می‌ماند (ساخت اولین ادمین با همان توکن
+# انجام می‌شود)؛ لاگین یوزر/پسورد برای استفاده‌ی روزمره است.
+
+ADMIN_JWT_DAYS = 7
+
+
+def _admin_jwt_for(admin_user):
+    payload = {
+        "admin": True,
+        "admin_user": admin_user.username,
+        "exp": datetime.datetime.utcnow() + datetime.timedelta(days=ADMIN_JWT_DAYS),
+    }
+    return jwt.encode(payload, current_app.config["SECRET_KEY"], algorithm="HS256")
+
+
+@admin_bp.post("/admin/auth/login")
+def admin_login():
+    body = request.json or {}
+    username = (body.get("username") or "").strip()
+    password = body.get("password") or ""
+    if not username or not password:
+        return jsonify({"error": "username and password required"}), 400
+    user = AppAdminUser.query.filter_by(username=username).first()
+    if (
+        not user
+        or not user.is_active
+        or not check_password_hash(user.password_hash, password)
+    ):
+        return jsonify({"error": "invalid credentials"}), 401
+    return jsonify({"token": _admin_jwt_for(user), "username": user.username})
+
+
+def _admin_user_admin(u):
+    return {
+        "id": u.id,
+        "username": u.username,
+        "is_active": bool(u.is_active),
+        "created_at": u.created_at.isoformat() if u.created_at else None,
+    }
+
+
+@admin_bp.get("/admin/admin-users")
+@require_admin
+def admin_list_admin_users():
+    rows = AppAdminUser.query.order_by(AppAdminUser.id).all()
+    return jsonify([_admin_user_admin(u) for u in rows])
+
+
+@admin_bp.post("/admin/admin-users")
+@require_admin
+def admin_create_admin_user():
+    body = request.json or {}
+    username = (body.get("username") or "").strip()
+    password = body.get("password") or ""
+    if not username or len(password) < 6:
+        return jsonify({"error": "username required and password min 6 chars"}), 400
+    if AppAdminUser.query.filter_by(username=username).first():
+        return jsonify({"error": "username exists"}), 409
+    u = AppAdminUser(
+        username=username,
+        password_hash=generate_password_hash(password),
+        is_active=bool(body.get("is_active", True)),
+    )
+    db.session.add(u)
+    db.session.commit()
+    return jsonify(_admin_user_admin(u)), 201
+
+
+@admin_bp.patch("/admin/admin-users/<int:admin_user_id>")
+@require_admin
+def admin_update_admin_user(admin_user_id):
+    u = AppAdminUser.query.get(admin_user_id)
+    if not u:
+        return jsonify({"error": "admin user not found"}), 404
+    body = request.json or {}
+    if body.get("password"):
+        if len(body["password"]) < 6:
+            return jsonify({"error": "password min 6 chars"}), 400
+        u.password_hash = generate_password_hash(body["password"])
+    if "is_active" in body:
+        u.is_active = bool(body["is_active"])
+    db.session.commit()
+    return jsonify(_admin_user_admin(u))
+
+
+@admin_bp.delete("/admin/admin-users/<int:admin_user_id>")
+@require_admin
+def admin_delete_admin_user(admin_user_id):
+    u = AppAdminUser.query.get(admin_user_id)
+    if not u:
+        return jsonify({"error": "admin user not found"}), 404
+    if AppAdminUser.query.count() <= 1:
+        return jsonify({"error": "cannot delete the last admin user"}), 409
+    db.session.delete(u)
+    db.session.commit()
+    return jsonify({"ok": True})
+
+
+# ---------------- admin: purchases (پرداخت‌های بازار) ----------------
+
+
+def _purchase_admin(r, mobile, pack_name, pack_coins):
+    tok = r.bazaar_purchase_token or ""
+    return {
+        "id": r.id,
+        "user_id": r.user_id,
+        "mobile": mobile,
+        "pack_name": pack_name,
+        "pack_coins": pack_coins,
+        "amount_irr": r.amount_irr,
+        "status": r.status,
+        # توکن کامل خرید بازار در ادمین نمایش داده می‌شود (دستور ۲۰۲۶-۱۱-۱۷).
+        "token": tok,
+        "token_tail": ("…" + tok[-6:]) if len(tok) > 6 else tok,
+        # v17 زیبال: درگاه + trackId (ردیف زیبال توکن بازار ندارد).
+        "gateway": getattr(r, "gateway", "bazaar"),
+        "zibal_track_id": getattr(r, "zibal_track_id", None),
+        # v19: پی‌لود توسعه‌دهنده‌ی خرید (بازار/مایکت)؛ NULL یعنی اپِ
+        # قدیمی چیزی نفرستاده است.
+        "developer_payload": getattr(r, "developer_payload", None),
+        "verified_at": r.verified_at.isoformat() if r.verified_at else None,
+        "created_at": r.created_at.isoformat() if r.created_at else None,
+    }
+
+
+@admin_bp.get("/admin/purchases")
+@require_admin
+def admin_list_purchases():
+    # حذف منطقی (۲۰۲۶-۱۱-۲۲): ردیف‌های حذف‌شده اینجا دیده نمی‌شوند
+    # (مودال «حذف‌شده‌ها» آن‌ها را نشان می‌دهد)؛ totals هم روی همان
+    # کوئری فیلترشده حساب می‌شود.
+    query = AppPurchase.query.filter(AppPurchase.deleted_at.is_(None))
+    status = request.args.get("status")
+    if status:
+        query = query.filter_by(status=status)
+    mobile = (request.args.get("mobile") or "").strip()
+    if mobile:
+        digits = "".join(c for c in mobile if c.isdigit())
+        if digits:
+            query = query.join(
+                AppUser, AppPurchase.user_id == AppUser.id
+            ).filter(AppUser.mobile.like(f"%{digits}%"))
+        else:
+            query = query.filter(False)
+    user_id = (request.args.get("user_id") or "").strip()
+    if user_id:
+        try:
+            # filter() صریح، نه filter_by: اگر فیلتر موبایل join زده
+            # باشد، filter_by روی فضای app_users می‌افتد و خطا می‌دهد.
+            query = query.filter(AppPurchase.user_id == int(user_id))
+        except ValueError:
+            query = query.filter(False)
+    token = (request.args.get("token") or "").strip()
+    if token:
+        like = f"%{token}%"
+        query = query.filter(
+            or_(
+                AppPurchase.bazaar_purchase_token.like(like),
+                AppPurchase.zibal_track_id.like(like),
+            )
+        )
+    for arg, col in (("date_from", None), ("date_to", None)):
+        val = request.args.get(arg)
+        if val:
+            try:
+                dt = datetime.datetime.strptime(val, "%Y-%m-%d")
+            except ValueError:
+                continue
+            # تاریخ ورودی روز تقویمی تهران است (ادمین تاریخ شمسی می‌زند و
+            # فرانت آن را به میلادی تبدیل می‌کند)؛ created_at به UTC ذخیره
+            # می‌شود، پس شروع روز تهران = نیمه‌شب UTC منهای ۳:۳۰.
+            dt = dt - datetime.timedelta(hours=3, minutes=30)
+            if arg == "date_from":
+                query = query.filter(AppPurchase.created_at >= dt)
+            else:
+                query = query.filter(
+                    AppPurchase.created_at < dt + datetime.timedelta(days=1)
+                )
+    totals = {
+        "count": query.count(),
+        # SUM روی MySQL عدد Decimal برمی‌گرداند؛ int می‌کنیم تا JSON
+        # عدد بدهد و toLocaleString در ادمین درست فرمت کند.
+        "amount_irr": int(
+            query.with_entities(
+                func.coalesce(func.sum(AppPurchase.amount_irr), 0)
+            ).scalar()
+            or 0
+        ),
+    }
+    query = query.order_by(AppPurchase.id.desc())
+    rows, meta = _paginate(query)
+    users = {u.id: u.mobile for u in AppUser.query.all()}
+    packs = {p.id: (p.name, p.coins) for p in AppCoinPack.query.all()}
+    out = []
+    for r in rows:
+        name, coins = packs.get(r.pack_id, (None, None))
+        out.append(_purchase_admin(r, users.get(r.user_id), name, coins))
+    return jsonify({"items": out, "totals": totals, **meta})
+
+
+@admin_bp.get("/admin/purchases/deleted")
+@require_admin
+def admin_list_deleted_purchases():
+    """پرداخت‌های حذف‌شده (حذف منطقی، ۲۰۲۶-۱۱-۲۲) — مودال «حذف‌شده‌ها».
+
+    فقط ردیف‌های deleted_at IS NOT NULL. جست‌وجوی اختیاری q روی
+    توکن بازار یا trackId زیبال (LIKE %q%) — برای پیدا کردن پرداختی
+    که کاربر می‌گوید انجام داده ولی در لیست نیست. صفحه‌بندی مثل
+    لیست اصلی؛ هر آیتم همان فیلدهای _purchase_admin را دارد به‌علاوه‌ی
+    deleted_at.
+    """
+    query = AppPurchase.query.filter(AppPurchase.deleted_at.isnot(None))
+    q = (request.args.get("q") or "").strip()
+    if q:
+        like = f"%{q}%"
+        query = query.filter(
+            or_(
+                AppPurchase.bazaar_purchase_token.like(like),
+                AppPurchase.zibal_track_id.like(like),
+            )
+        )
+    query = query.order_by(AppPurchase.id.desc())
+    rows, meta = _paginate(query)
+    users = {u.id: u.mobile for u in AppUser.query.all()}
+    packs = {p.id: (p.name, p.coins) for p in AppCoinPack.query.all()}
+    out = []
+    for r in rows:
+        name, coins = packs.get(r.pack_id, (None, None))
+        item = _purchase_admin(r, users.get(r.user_id), name, coins)
+        item["deleted_at"] = (
+            r.deleted_at.isoformat() if r.deleted_at else None
+        )
+        out.append(item)
+    return jsonify({"items": out, **meta})
+
+
+@admin_bp.get("/admin/purchases/<int:purchase_id>")
+@require_admin
+def admin_get_purchase(purchase_id):
+    r = AppPurchase.query.get(purchase_id)
+    if not r:
+        return jsonify({"error": "purchase not found"}), 404
+    user = AppUser.query.get(r.user_id)
+    pack = AppCoinPack.query.get(r.pack_id)
+    return jsonify(
+        _purchase_admin(
+            r,
+            user.mobile if user else None,
+            pack.name if pack else None,
+            pack.coins if pack else None,
+        )
+    )
+
+
+# ---------------- admin: verify attempts + stale pendings (نسخه‌ی ۱۶) ----------------
+
+
+def _verify_attempt_admin(a):
+    tok = a.purchase_token or ""
+    return {
+        "id": a.id,
+        "user_id": a.user_id,
+        "pack_id": a.pack_id,
+        # توکن کامل در تلاش‌های وریفای نمایش داده نمی‌شود (فقط ۶ کاراکتر آخر).
+        "token_tail": ("…" + tok[-6:]) if len(tok) > 6 else tok,
+        "store": a.store,
+        "success": bool(a.success),
+        "error": a.error,
+        "pending_id": a.pending_id,
+        "created_at": a.created_at.isoformat() if a.created_at else None,
+    }
+
+
+@admin_bp.get("/admin/verify-attempts")
+@require_admin
+def admin_list_verify_attempts():
+    query = AppVerifyAttempt.query.order_by(AppVerifyAttempt.id.desc())
+    rows, meta = _paginate(query)
+    return jsonify({"items": [_verify_attempt_admin(a) for a in rows], **meta})
+
+
+@admin_bp.delete("/admin/verify-attempts/bulk")
+@require_admin
+def admin_bulk_delete_verify_attempts():
+    """حذف گروهی تلاش‌های وریفای — فقط ردیف‌های تشخیصی.
+
+    ورودی: {"ids": [...]} یا {"all": true}. تلاش‌ها فقط لاگ
+    تشخیصی‌اند (توکن کامل ندارند، هیچ FKای به آن‌ها نیست و ردیف
+    خرید سند اصلی است)؛ حذفشان خریدها، سکه‌ها و ledger را دست
+    نمی‌زند.
+    """
+    body = request.get_json(silent=True) or {}
+    ids = body.get("ids") or []
+    if body.get("all"):
+        deleted = AppVerifyAttempt.query.delete(synchronize_session=False)
+        db.session.commit()
+        return jsonify({"ok": True, "deleted": deleted})
+    if not ids:
+        return jsonify({"error": "ids or all required"}), 400
+    try:
+        ids = [int(i) for i in ids]
+    except (TypeError, ValueError):
+        return jsonify({"error": "bad ids"}), 400
+    deleted = AppVerifyAttempt.query.filter(
+        AppVerifyAttempt.id.in_(ids)
+    ).delete(synchronize_session=False)
+    db.session.commit()
+    return jsonify({"ok": True, "deleted": deleted})
+
+
+STALE_PENDING_MINUTES = 30
+
+
+@admin_bp.get("/admin/purchases/stale")
+@require_admin
+def admin_list_stale_purchases():
+    """خریدهای pending قدیمی‌تر از ۳۰ دقیقه (مانیتور نسخه‌ی ۱۶).
+
+    ردیف‌های بدون توکن همان‌هایی‌اند که expire_pending_purchases.py
+    حذف می‌کند؛ ردیف‌های توکن‌دار هرگز منقضی نمی‌شوند و اینجا فقط
+    برای پیگیری دیده می‌شوند.
+    """
+    cutoff = datetime.datetime.utcnow() - datetime.timedelta(
+        minutes=STALE_PENDING_MINUTES
+    )
+    query = (
+        AppPurchase.query.filter(
+            AppPurchase.status == "pending",
+            AppPurchase.created_at < cutoff,
+            AppPurchase.deleted_at.is_(None),
+        ).order_by(AppPurchase.id.desc())
+    )
+    rows, meta = _paginate(query)
+    return jsonify(
+        {
+            "items": [
+                {
+                    "id": r.id,
+                    "pack_id": r.pack_id,
+                    "user_id": r.user_id,
+                    "amount_irr": r.amount_irr,
+                    # توکن کامل هرگز به ادمین نمی‌رسد؛ فقط دم آن (مثل
+                    # _purchase_admin) تا معلوم باشد توکن هست یا نه.
+                    "purchase_token": (
+                        ("…" + tok[-6:])
+                        if (tok := r.bazaar_purchase_token) and len(tok) > 6
+                        else tok
+                    ),
+                    "has_purchase_token": bool(r.bazaar_purchase_token),
+                    "created_at": (
+                        r.created_at.isoformat() if r.created_at else None
+                    ),
+                }
+                for r in rows
+            ],
+            **meta,
+        }
+    )
+
+
+# ---------------- admin: image reports (UGC، نسخه‌ی ۱۶) ----------------
+
+
+@admin_bp.get("/admin/reports")
+@require_admin
+def admin_list_reports():
+    query = AppImageReport.query.order_by(AppImageReport.id.desc())
+    # اول همه‌ی ردیف‌ها خوانده و فیلتر می‌شوند، بعد صفحه‌بندی می‌شود تا
+    # total فقط ردیف‌های دیده‌شده را بشمارد.
+    rows = query.all()
+    gen_ids = {r.generation_id for r in rows}
+    gens = {
+        g.id: g
+        for g in AppGeneration.query.filter(
+            AppGeneration.id.in_(gen_ids)
+        ).all()
+    } if gen_ids else {}
+    # ردیف‌های مرده پنهان می‌شوند: عکسی که فایلش روی دیسک نیست.
+    if not current_app.config.get("S3_ENDPOINT"):
+        rows = [
+            r
+            for r in rows
+            if r.generation_id not in gens
+            or not gens[r.generation_id].output_url
+            or _upload_file_exists(gens[r.generation_id].output_url)
+        ]
+    rows, meta = _paginate_list(rows)
+    return jsonify(
+        {
+            "items": [
+                {
+                    "id": r.id,
+                    "generation_id": r.generation_id,
+                    "image_url": (
+                        gens[r.generation_id].output_url
+                        if r.generation_id in gens else None
+                    ),
+                    "user_id": r.user_id,
+                    "reason": r.reason,
+                    "status": r.status,
+                    "created_at": (
+                        r.created_at.isoformat() if r.created_at else None
+                    ),
+                }
+                for r in rows
+            ],
+            **meta,
+        }
+    )
+
+
+@admin_bp.patch("/admin/reports/<int:report_id>")
+@require_admin
+def admin_update_report(report_id):
+    row = AppImageReport.query.get(report_id)
+    if not row:
+        return jsonify({"error": "report not found"}), 404
+    body = request.json or {}
+    status = body.get("status")
+    if status not in ("reviewed", "dismissed"):
+        return jsonify(
+            {"error": "status must be reviewed or dismissed"}
+        ), 400
+    row.status = status
+    db.session.commit()
+    return jsonify({"id": row.id, "status": row.status})
+
+
+@admin_bp.delete("/admin/reports/bulk")
+@require_admin
+def admin_bulk_delete_reports():
+    """حذف گروهی گزارش‌های عکس — فقط ردیف گزارش؛ عکس و نسل دست نمی‌خورند.
+    ورودی: {"ids": [...]} یا {"statuses": ["reviewed", "dismissed"]}؛
+    حذف بر اساس وضعیت فقط reviewed/dismissed را می‌پذیرد — pending
+    هرگز با این مسیر پاک نمی‌شود."""
+    body = request.get_json(silent=True) or {}
+    ids = body.get("ids") or []
+    statuses = body.get("statuses") or []
+    if not ids and not statuses:
+        return jsonify({"error": "ids or statuses required"}), 400
+    query = AppImageReport.query
+    if ids:
+        try:
+            ids = [int(i) for i in ids]
+        except (TypeError, ValueError):
+            return jsonify({"error": "bad ids"}), 400
+        query = query.filter(AppImageReport.id.in_(ids))
+    if statuses:
+        allowed = {"reviewed", "dismissed"}
+        if any(s not in allowed for s in statuses):
+            return jsonify({"error": "statuses must be reviewed or dismissed"}), 400
+        query = query.filter(AppImageReport.status.in_(statuses))
+    deleted = query.delete(synchronize_session=False)
+    db.session.commit()
+    return jsonify({"ok": True, "deleted": deleted})
+
+
+@admin_bp.delete("/admin/purchases/bulk")
+@require_admin
+def admin_bulk_delete_purchases():
+    """حذف گروهی پرداخت‌ها — فقط ردیف‌های pending و failed.
+
+    حذف منطقی (۲۰۲۶-۱۱-۲۲): ردیف DELETE نمی‌شود، فقط deleted_at پر
+    می‌شود تا بعداً از مودال «حذف‌شده‌ها» پیداشدنی بماند؛ وریفایِ
+    دیرهنگام با همان توکن آن را برمی‌گرداند. ردیفِ از قبل حذف‌شده
+    دوباره شمرده نمی‌شود.
+    ورودی: {"ids": [...]} یا {"statuses": ["pending", "failed"]}؛
+    حذف بر اساس وضعیت فقط pending/failed را می‌پذیرد — consumed و
+    verified هرگز با این مسیر پاک نمی‌شوند: آن‌ها سند مالی‌اند و
+    لنگر idempotency وریفای (جست‌وجو بر اساس توکن/ترک‌آیدی)؛ حذف
+    یک ردیف مصرف‌شده یعنی ارسال دوباره‌ی همان توکن یک پرداخت تازه
+    می‌سازد و سکه را دوباره واریز می‌کند. ردیف‌های ledger دست
+    نمی‌خورند (ref_id فقط نوشته می‌شود، هیچ joinای روی آن نیست).
+    در حذف با ids، ردیف‌های consumed/verified رد می‌شوند و در
+    skipped برمی‌گردند.
+    محافظت (فیکس باگ ۷۵۴، ۲۰۲۶-۱۱-۱۹): ردیف زیبال با trackId تا
+    ۱ ساعت قابل وریفای مجدد است و پاک نمی‌شود؛ ردیف pendingِ دارای
+    توکن بازار/مایکت هم هرگز پاک نمی‌شود (کرون انقضا هم آن را
+    لمس نمی‌کند) — این‌ها در skipped برمی‌گردند.
+    """
+    body = request.get_json(silent=True) or {}
+    ids = body.get("ids") or []
+    statuses = body.get("statuses") or []
+    if not ids and not statuses:
+        return jsonify({"error": "ids or statuses required"}), 400
+    allowed = {"pending", "failed"}
+    query = AppPurchase.query
+    if ids:
+        try:
+            ids = [int(i) for i in ids]
+        except (TypeError, ValueError):
+            return jsonify({"error": "bad ids"}), 400
+        query = query.filter(AppPurchase.id.in_(ids))
+    if statuses:
+        if any(s not in allowed for s in statuses):
+            return jsonify({"error": "statuses must be pending or failed"}), 400
+        query = query.filter(AppPurchase.status.in_(statuses))
+    # ردیفِ از قبل حذف‌شده دوباره شمرده نمی‌شود.
+    query = query.filter(AppPurchase.deleted_at.is_(None))
+    rows = query.all()
+    deleted = 0
+    skipped = []
+    now = datetime.datetime.utcnow()
+    for row in rows:
+        if row.status not in allowed:
+            skipped.append({"id": row.id, "reason": "not pending/failed"})
+            continue
+        if getattr(row, "gateway", "bazaar") == "zibal" and row.zibal_track_id:
+            # خرید زیبال با trackId هنوز قابل وریفای مجدد است
+            # (کالبک/ریچک/جارو می‌تواند آن را تسویه کند)؛ تا ۱ ساعت پاک نمی‌شود.
+            age = (
+                (datetime.datetime.utcnow() - row.created_at)
+                if row.created_at
+                else datetime.timedelta(days=999)
+            )
+            if age < datetime.timedelta(minutes=ZIBAL_STALE_MINUTES):
+                skipped.append(
+                    {"id": row.id, "reason": "zibal purchase with track_id, too recent"}
+                )
+                continue
+        if row.status == "pending" and row.bazaar_purchase_token:
+            # ردیف دارای توکن بازار/مایکت: لنگر idempotency و لینک
+            # pending_id اپ؛ کرون انقضا هم هرگز آن را لمس نمی‌کند.
+            skipped.append(
+                {"id": row.id, "reason": "pending purchase has a store token"}
+            )
+            continue
+        # حذف منطقی: ردیف سر جایش می‌ماند، فقط deleted_at پر می‌شود.
+        row.deleted_at = now
+        deleted += 1
+    db.session.commit()
+    return jsonify({"ok": True, "deleted": deleted, "skipped": skipped})
+
+
+# ---------------- admin: tickets (نسخه‌ی ۱۸) ----------------
+
+
+def _ticket_admin(t, with_messages=False):
+    payload = _ticket_public(t, with_messages=with_messages)
+    payload["user_id"] = t.user_id
+    return payload
+
+
+@admin_bp.get("/admin/tickets")
+@require_admin
+def admin_list_tickets():
+    tickets = AppTicket.query.order_by(AppTicket.id.desc()).all()
+    return jsonify([_ticket_admin(t) for t in tickets])
+
+
+@admin_bp.get("/admin/tickets/<int:ticket_id>")
+@require_admin
+def admin_get_ticket(ticket_id):
+    t = AppTicket.query.get(ticket_id)
+    if not t:
+        return jsonify({"error": "not found"}), 404
+    return jsonify(_ticket_admin(t, with_messages=True))
+
+
+@admin_bp.post("/admin/tickets/<int:ticket_id>/messages")
+@require_admin
+def admin_reply_ticket(ticket_id):
+    body = request.json or {}
+    text = (body.get("body") or "").strip()
+    if not text:
+        return jsonify({"error": "body required"}), 400
+    if len(text) > MAX_TICKET_BODY_CHARS:
+        return jsonify({"error": "body too long"}), 400
+    t = AppTicket.query.get(ticket_id)
+    if not t:
+        return jsonify({"error": "not found"}), 404
+    m = AppTicketMessage(ticket_id=t.id, sender="admin", body=text)
+    db.session.add(m)
+    t.updated_at = datetime.datetime.utcnow()
+    db.session.commit()
+    return jsonify(_ticket_message_public(m)), 201
+
+
+@admin_bp.patch("/admin/tickets/<int:ticket_id>")
+@require_admin
+def admin_update_ticket(ticket_id):
+    body = request.json or {}
+    status = body.get("status")
+    if status not in ("open", "closed"):
+        return jsonify({"error": 'status must be "open" or "closed"'}), 400
+    t = AppTicket.query.get(ticket_id)
+    if not t:
+        return jsonify({"error": "not found"}), 404
+    t.status = status
+    db.session.commit()
+    return jsonify(_ticket_admin(t))
+
+
+@admin_bp.delete("/admin/tickets/<int:ticket_id>")
+@require_admin
+def admin_delete_ticket(ticket_id):
+    t = AppTicket.query.get(ticket_id)
+    if not t:
+        return jsonify({"error": "not found"}), 404
+    AppTicketMessage.query.filter_by(ticket_id=t.id).delete()
+    db.session.delete(t)
+    db.session.commit()
+    return jsonify({"deleted": ticket_id})
+
+
+# ---------------- admin: models (ساخت مدل جدید) ----------------
+# ویرایش مدل از قبل بود؛ ساخت مدل جدید اضافه شد.
+
+
+@admin_bp.post("/admin/models")
+@require_admin
+def admin_create_model():
+    body = request.json or {}
+    for field in ("name", "capability"):
+        if not body.get(field):
+            return jsonify({"error": f"{field} required"}), 400
+    if body["capability"] not in ("generate_image", "edit_image", "image"):
+        return jsonify({"error": "app models are image-only"}), 400
+    if body.get("kind") not in (None, "image"):
+        return jsonify({"error": "app models are image-only"}), 400
+    slug = (body.get("slug") or "").strip() or _slugify(body["name"])
+    if AppModel.query.filter_by(slug=slug).first():
+        return jsonify({"error": "slug exists"}), 409
+    m = AppModel(
+        kind="image",
+        name=body["name"],
+        slug=slug,
+        provider=body.get("provider", ""),
+        provider_type=body.get("provider_type", "openai_compat"),
+        provider_model_name=body.get("provider_model_name") or body["name"],
+        base_url=body.get("base_url"),
+        config_json=_store_provider_creds(
+            None, body.get("base_url"), body.get("api_key")
+        ),
+        capability=body["capability"],
+        pricing_type=body.get("pricing_type", "image_count"),
+        tokenizer_encoding=body.get("tokenizer_encoding"),
+        description=body.get("description"),
+        default_max_output_tokens=body.get("default_max_output_tokens"),
+        max_prompt_chars=body.get("max_prompt_chars"),
+        max_history_messages=body.get("max_history_messages"),
+        max_history_tokens=body.get("max_history_tokens"),
+        is_active=bool(body.get("is_active", True)),
+    )
+    db.session.add(m)
+    db.session.commit()
+    return jsonify(_model_public(m)), 201
+
+
+# ---------------- admin: gallery (همه، برای تاریخچه) ----------------
+
+
+@admin_bp.get("/admin/gallery")
+@require_admin
+def admin_gallery_all():
+    query = AppGallery.query
+    status = request.args.get("status")
+    if status:
+        query = query.filter_by(status=status)
+    query = query.order_by(AppGallery.id.desc())
+    # اول همه‌ی ردیف‌ها خوانده و فیلتر می‌شوند، بعد صفحه‌بندی می‌شود تا
+    # total فقط ردیف‌های دیده‌شده را بشمارد.
+    rows = query.all()
+    # ردیف‌های مرده پنهان می‌شوند: عکسی که فایلش روی دیسک نیست.
+    if not current_app.config.get("S3_ENDPOINT"):
+        rows = [r for r in rows if not r.image_url or _upload_file_exists(r.image_url)]
+    rows, meta = _paginate_list(rows)
+    users = {u.id: u.mobile for u in AppUser.query.all()}
+    admins = {a.id: a.username for a in AppAdminUser.query.all()}
+    out = []
+    for r in rows:
+        out.append(
+            {
+                "id": r.id,
+                "user_id": r.user_id,
+                "mobile": users.get(r.user_id),
+                "generation_id": r.generation_id,
+                "image_url": r.image_url,
+                "status": r.status,
+                "published_in_app": bool(r.published_in_app),
+                "bale_published_at": r.bale_published_at.isoformat()
+                if r.bale_published_at
+                else None,
+                "bale_message_id": r.bale_message_id,
+                "reviewed_by": admins.get(r.reviewed_by_admin_id),
+                "reviewed_at": r.reviewed_at.isoformat() if r.reviewed_at else None,
+                "rejection_reason": r.rejection_reason,
+                "created_at": r.created_at.isoformat() if r.created_at else None,
+            }
+        )
+    return jsonify({"items": out, **meta})
+
+
+# ---------------- admin: world sample upload ----------------
+
+SAMPLE_EXTS = {"jpg", "jpeg", "png", "webp"}
+SAMPLE_MAX_BYTES = 5 * 1024 * 1024
+
+
+@admin_bp.post("/admin/worlds/<int:world_id>/sample")
+@require_admin
+def admin_upload_world_sample(world_id):
+    """فایل نمونه را ذخیره می‌کند و URL را برمی‌گرداند؛ خود دنیا با PATCH
+    جداگانه به‌روز می‌شود (مثل ویرایش دستی لینک)."""
+    w = AppWorld.query.get(world_id)
+    if not w:
+        return jsonify({"error": "world not found"}), 404
+    f = request.files.get("file")
+    if not f or not f.filename:
+        return jsonify({"error": "file required"}), 400
+    ext = f.filename.rsplit(".", 1)[-1].lower() if "." in f.filename else ""
+    if ext not in SAMPLE_EXTS:
+        return jsonify({"error": "only jpg/png/webp allowed"}), 400
+    data = f.read()
+    if len(data) > SAMPLE_MAX_BYTES:
+        return jsonify({"error": "file too large (max 5MB)"}), 413
+    filename = secure_filename(f"{w.slug}.{ext}")
+    dest_dir = os.path.join(current_app.static_folder, "worlds")
+    os.makedirs(dest_dir, exist_ok=True)
+    with open(os.path.join(dest_dir, filename), "wb") as fh:
+        fh.write(data)
+    url = request.host_url.rstrip("/") + "/static/worlds/" + filename
+    return jsonify({"sample_image_url": url})
+
+
+# ---------------- admin: ad-slot icon upload ----------------
+
+AD_ICON_EXTS = {"png", "jpg", "jpeg", "webp"}
+AD_ICON_MIMES = {"image/png", "image/jpeg", "image/webp"}
+AD_ICON_MAX_BYTES = 2 * 1024 * 1024
+AD_ICON_BASE_URL = "https://chehre.inourai.ir/static/ad-icons"
+
+
+@admin_bp.post("/admin/ad-icon")
+def admin_upload_ad_icon():
+    """آیکون تبلیغ ۱ یا ۲ بنر اول را ذخیره می‌کند و URL را در همان
+    کلید تنظیمات (slot1_ad*_icon_url) می‌نویسد؛ اپ بدون هیچ تغییری
+    همان URL را می‌خواند. نام فایل ثابت است؛ آپلود دوباره فایل
+    قبلیِ همان تبلیغ را جایگزین می‌کند (با پسوند دیگر هم فایل
+    قدیمی پاک می‌شود تا یتیم نماند — فقط داخل ad-icons/)."""
+    token = current_app.config.get("ADMIN_TOKEN") or ""
+    if not token:
+        return jsonify({"error": "admin not configured"}), 503
+    tok = request.headers.get("X-Admin-Token", "")
+    if not (tok and _admin_jwt_ok(tok)) and tok != token:
+        return jsonify({"error": "unauthorized"}), 401
+    ad = (request.form.get("ad") or "").strip()
+    if ad not in ("1", "2"):
+        return jsonify({"error": "ad must be 1 or 2"}), 400
+    f = request.files.get("file")
+    if not f or not f.filename:
+        return jsonify({"error": "file required"}), 400
+    ext = f.filename.rsplit(".", 1)[-1].lower() if "." in f.filename else ""
+    if ext not in AD_ICON_EXTS or (f.mimetype or "") not in AD_ICON_MIMES:
+        return jsonify({"error": "only png/jpg/webp images allowed"}), 400
+    data = f.read()
+    if len(data) > AD_ICON_MAX_BYTES:
+        return jsonify({"error": "file too large (max 2MB)"}), 400
+    filename = f"slot1-ad{ad}-icon.{ext}"
+    dest_dir = os.path.join(current_app.static_folder, "ad-icons")
+    os.makedirs(dest_dir, exist_ok=True)
+    for old in os.listdir(dest_dir):
+        if old.startswith(f"slot1-ad{ad}-icon.") and old != filename:
+            try:
+                os.remove(os.path.join(dest_dir, old))
+            except OSError:
+                pass
+    with open(os.path.join(dest_dir, filename), "wb") as fh:
+        fh.write(data)
+    key = f"slot1_ad{ad}_icon_url"
+    url = AD_ICON_BASE_URL + "/" + filename
+    row = AppSetting.query.get(key)
+    if row:
+        row.value = url
+    else:
+        row = AppSetting(key=key, value=url)
+        db.session.add(row)
+    db.session.commit()
+    return jsonify({"url": url})
+
+
+@admin_bp.delete("/admin/ad-icon")
+def admin_delete_ad_icon():
+    """آیکون تبلیغ ۱ یا ۲ بنر اول را حذف می‌کند: فایل از ad-icons/
+    (هر پسوندی) + کلید تنظیمات خالی می‌شود تا اپ آیکون را نشان
+    ندهد. نبودن آیکون هم ۲۰۰ برمی‌گرداند (idempotent) — فقط داخل
+    ad-icons/ دست می‌خورد، هرگز static/uploads."""
+    token = current_app.config.get("ADMIN_TOKEN") or ""
+    if not token:
+        return jsonify({"error": "admin not configured"}), 503
+    tok = request.headers.get("X-Admin-Token", "")
+    if not (tok and _admin_jwt_ok(tok)) and tok != token:
+        return jsonify({"error": "unauthorized"}), 401
+    ad = (request.args.get("ad") or "").strip()
+    if ad not in ("1", "2"):
+        return jsonify({"error": "ad must be 1 or 2"}), 400
+    deleted = False
+    dest_dir = os.path.join(current_app.static_folder, "ad-icons")
+    if os.path.isdir(dest_dir):
+        for old in os.listdir(dest_dir):
+            if old.startswith(f"slot1-ad{ad}-icon."):
+                try:
+                    os.remove(os.path.join(dest_dir, old))
+                    deleted = True
+                except OSError:
+                    pass
+    key = f"slot1_ad{ad}_icon_url"
+    row = AppSetting.query.get(key)
+    if row is not None and (row.value or "") != "":
+        deleted = True
+    if row:
+        row.value = ""
+    else:
+        row = AppSetting(key=key, value="")
+        db.session.add(row)
+    db.session.commit()
+    return jsonify({"deleted": deleted})
+
+
+# ---------------- admin: announcements + push notifications ----------------
+
+
+@admin_bp.get("/admin/announcements")
+@require_admin
+def admin_list_announcements():
+    rows = (
+        AppAnnouncement.query.order_by(AppAnnouncement.id.desc()).all()
+    )
+    return jsonify([_announcement_admin(a) for a in rows])
+
+
+@admin_bp.post("/admin/announcements")
+@require_admin
+def admin_create_announcement():
+    body = request.json or {}
+    title = (body.get("title") or "").strip()
+    text = (body.get("body") or "").strip()
+    if not title or not text:
+        return jsonify({"error": "title and body required"}), 400
+    a = AppAnnouncement(title=title, body=text, active=True)
+    db.session.add(a)
+    db.session.commit()
+    return jsonify(_announcement_admin(a)), 201
+
+
+@admin_bp.patch("/admin/announcements/<int:ann_id>")
+@require_admin
+def admin_update_announcement(ann_id):
+    a = AppAnnouncement.query.get(ann_id)
+    if not a:
+        return jsonify({"error": "announcement not found"}), 404
+    body = request.json or {}
+    if "active" not in body:
+        return jsonify({"error": "active required"}), 400
+    a.active = bool(body["active"])
+    db.session.commit()
+    return jsonify(_announcement_admin(a))
+
+
+@admin_bp.delete("/admin/announcements/<int:ann_id>")
+@require_admin
+def admin_delete_announcement(ann_id):
+    a = AppAnnouncement.query.get(ann_id)
+    if not a:
+        return jsonify({"error": "announcement not found"}), 404
+    db.session.delete(a)
+    db.session.commit()
+    return jsonify({"ok": True})
+
+
+@admin_bp.post("/admin/notifications/send")
+@require_admin
+def admin_send_notification():
+    body = request.json or {}
+    title = (body.get("title") or "").strip()
+    text = (body.get("body") or "").strip()
+    if not title or not text:
+        return jsonify({"error": "title and body required"}), 400
+    tokens = [r.token for r in AppDeviceToken.query.all()]
+    try:
+        result = fcm_svc.send_push_to_tokens(tokens, title, text)
+    except fcm_svc.FcmNotConfigured:
+        return jsonify({"error": "fcm_not_configured"}), 503
+    except Exception:
+        return jsonify({"error": "fcm send failed"}), 502
+    stale = result.get("stale_tokens") or []
+    if stale:
+        AppDeviceToken.query.filter(
+            AppDeviceToken.token.in_(stale)
+        ).delete(synchronize_session=False)
+    db.session.commit()
+    return jsonify(
+        {
+            "sent": result["sent"],
+            "failed": result["failed"],
+            "total": result["total"],
+        }
+    )

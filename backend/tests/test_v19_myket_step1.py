@@ -395,8 +395,14 @@ def main():
         check("otp: bazaar + global off -> 503 (old check)",
               r.status_code == 503, f"got {r.status_code} {r.data!r}")
         r = _otp_req("09120000014", store="myket")
-        check("otp: myket + global off -> 503 (global master switch)",
-              r.status_code == 503, f"got {r.status_code} {r.data!r}")
+        # اصلاح ۲۰۲۶-۱۱-۲۹: چکِ سراسری برای درخواست مایکت رد می‌شود؛
+        # مایکت فقط با دکمه‌ی خودش کنترل می‌شود (دکمه‌ی سراسری بازار،
+        # ورود با موبایل مایکت را نمی‌بندد).
+        check("otp: myket + global off -> 200 (global check skips myket)",
+              r.status_code == 200, f"got {r.status_code} {r.data!r}")
+        check("otp: myket + global off -> OTP row + sms call",
+              AppOtpCode.query.filter_by(mobile="09120000014").count() == 1
+              and len(sms_calls) == n_sms + 2)
         _del_setting("sms_login_disabled")
         _set_setting("myket_sms_login_disabled", "1")
         r = _otp_req("09120000015", store="bazaar")
