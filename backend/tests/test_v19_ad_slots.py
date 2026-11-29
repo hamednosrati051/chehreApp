@@ -10,8 +10,8 @@
 پوشش:
 - (a) پیش‌فرض‌ها در GET /app/settings: تبلیغ ۱ نورا روشن با
   عنوان/متن/لینک‌هایش؛ تبلیغ ۲ خاموش و خالی؛ اسلات ادیوری خاموش
-  ولی شناسه‌هایش از قبل پر شده‌اند.
-- (b) PATCH ادمین هر ۱۳ کلید را عوض می‌کند و /app/settings همان
+  ولی شناسه‌هایش از قبل پر شده‌اند. آیکون هر دو تبلیغ پیش‌فرض خالی است.
+- (b) PATCH ادمین هر ۱۵ کلید را عوض می‌کند و /app/settings همان
   را برمی‌گرداند (پیش‌فرض دیگر برنمی‌گردد).
 - (c) تنظیمات مودال بلک‌فرایدی دست‌نخورده‌اند (promo_modal_* هنوز
   در /app/settings هستند و مقدارشان عوض نشده).
@@ -59,9 +59,9 @@ def _admin(client, path, method="GET", body=None):
 
 AD_KEYS = (
     "slot1_ad1_enabled", "slot1_ad1_title", "slot1_ad1_body",
-    "slot1_ad1_bazaar_url", "slot1_ad1_site_url",
+    "slot1_ad1_bazaar_url", "slot1_ad1_site_url", "slot1_ad1_icon_url",
     "slot1_ad2_enabled", "slot1_ad2_title", "slot1_ad2_body",
-    "slot1_ad2_bazaar_url", "slot1_ad2_site_url",
+    "slot1_ad2_bazaar_url", "slot1_ad2_site_url", "slot1_ad2_icon_url",
     "slot2_enabled", "slot2_adivery_app_id", "slot2_adivery_placement_id",
 )
 
@@ -75,7 +75,7 @@ def main():
         # --- (a) پیش‌فرض‌ها ---
         r = client.get("/api/v1/app/settings")
         j = r.get_json() or {}
-        check("defaults: all 13 ad keys present",
+        check("defaults: all 15 ad keys present",
               all(k in j for k in AD_KEYS), f"got {sorted(j.keys())}")
         check("defaults: ad1 on with Noora copy + links",
               j.get("slot1_ad1_enabled") == "1"
@@ -91,8 +91,11 @@ def main():
               and j.get("slot1_ad2_title") == ""
               and j.get("slot1_ad2_body") == ""
               and j.get("slot1_ad2_bazaar_url") == ""
-              and j.get("slot1_ad2_site_url") == "",
+              and j.get("slot1_ad2_site_url") == ""
+              and j.get("slot1_ad2_icon_url") == "",
               f"got {j}")
+        check("defaults: ad1 icon empty",
+              j.get("slot1_ad1_icon_url") == "", f"got {j}")
         check("defaults: slot2 off but Adivery ids pre-filled",
               j.get("slot2_enabled") == "0"
               and j.get("slot2_adivery_app_id")
@@ -116,6 +119,12 @@ def main():
         _admin(client, "/admin/settings", "PATCH",
                {"key": "slot1_ad2_site_url", "value": "https://example.ir"})
         _admin(client, "/admin/settings", "PATCH",
+               {"key": "slot1_ad1_icon_url",
+                "value": "https://example.ir/icon1.png"})
+        _admin(client, "/admin/settings", "PATCH",
+               {"key": "slot1_ad2_icon_url",
+                "value": "https://example.ir/icon2.png"})
+        _admin(client, "/admin/settings", "PATCH",
                {"key": "slot2_enabled", "value": "1"})
         _admin(client, "/admin/settings", "PATCH",
                {"key": "slot2_adivery_app_id", "value": "app-id-x"})
@@ -132,6 +141,10 @@ def main():
               and j.get("slot1_ad2_bazaar_url")
               == "bazaar://details?id=ir.example.app"
               and j.get("slot1_ad2_site_url") == "https://example.ir"
+              and j.get("slot1_ad1_icon_url")
+              == "https://example.ir/icon1.png"
+              and j.get("slot1_ad2_icon_url")
+              == "https://example.ir/icon2.png"
               and j.get("slot2_enabled") == "1"
               and j.get("slot2_adivery_app_id") == "app-id-x"
               and j.get("slot2_adivery_placement_id") == "placement-id-y",
@@ -159,9 +172,9 @@ def main():
         r = client.get("/static/admin.html")
         html = r.data.decode("utf-8", "replace")
         for fid in ("s1a1-en", "s1a1-title", "s1a1-body", "s1a1-bazaar",
-                    "s1a1-site", "s1a2-en", "s1a2-title", "s1a2-body",
-                    "s1a2-bazaar", "s1a2-site", "s2-en", "s2-appid",
-                    "s2-place", "m-main2"):
+                    "s1a1-site", "s1a1-icon", "s1a2-en", "s1a2-title",
+                    "s1a2-body", "s1a2-bazaar", "s1a2-site", "s1a2-icon",
+                    "s2-en", "s2-appid", "s2-place", "m-main2"):
             check(f"admin html: has #{fid}", f'id="{fid}"' in html)
         check("admin html: saveAdSlots wired",
               "saveAdSlots(event)" in html)

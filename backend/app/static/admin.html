@@ -410,11 +410,13 @@
       <textarea id="s1a1-body" rows="2" placeholder="متن تبلیغ ۱"></textarea>
       <input id="s1a1-bazaar" placeholder="لینک بازار تبلیغ ۱" dir="ltr">
       <input id="s1a1-site" placeholder="لینک سایت تبلیغ ۱" dir="ltr">
+      <input id="s1a1-icon" placeholder="آدرس آیکون تبلیغ ۱ (خالی یعنی بدون آیکون)" dir="ltr">
       <label><input type="checkbox" id="s1a2-en"> تبلیغ ۲ فعال باشد</label>
       <input id="s1a2-title" placeholder="عنوان تبلیغ ۲">
       <textarea id="s1a2-body" rows="2" placeholder="متن تبلیغ ۲"></textarea>
       <input id="s1a2-bazaar" placeholder="لینک بازار تبلیغ ۲" dir="ltr">
       <input id="s1a2-site" placeholder="لینک سایت تبلیغ ۲" dir="ltr">
+      <input id="s1a2-icon" placeholder="آدرس آیکون تبلیغ ۲ (خالی یعنی بدون آیکون)" dir="ltr">
       <h4 style="margin:0;">بنر دوم — ادیوری (تبلیغات شخص ثالث)</h4>
       <label><input type="checkbox" id="s2-en"> اسلات ادیوری فعال باشد</label>
       <input id="s2-appid" placeholder="شناسه‌ی اپ ادیوری (app_id)" dir="ltr">
@@ -1010,11 +1012,13 @@ async function saveAdSlots(e){ e.preventDefault(); try {
   await api('/admin/settings', 'PATCH', {key: 'slot1_ad1_body', value: $('s1a1-body').value.trim()});
   await api('/admin/settings', 'PATCH', {key: 'slot1_ad1_bazaar_url', value: $('s1a1-bazaar').value.trim()});
   await api('/admin/settings', 'PATCH', {key: 'slot1_ad1_site_url', value: $('s1a1-site').value.trim()});
+  await api('/admin/settings', 'PATCH', {key: 'slot1_ad1_icon_url', value: $('s1a1-icon').value.trim()});
   await api('/admin/settings', 'PATCH', {key: 'slot1_ad2_enabled', value: $('s1a2-en').checked ? '1' : '0'});
   await api('/admin/settings', 'PATCH', {key: 'slot1_ad2_title', value: $('s1a2-title').value.trim()});
   await api('/admin/settings', 'PATCH', {key: 'slot1_ad2_body', value: $('s1a2-body').value.trim()});
   await api('/admin/settings', 'PATCH', {key: 'slot1_ad2_bazaar_url', value: $('s1a2-bazaar').value.trim()});
   await api('/admin/settings', 'PATCH', {key: 'slot1_ad2_site_url', value: $('s1a2-site').value.trim()});
+  await api('/admin/settings', 'PATCH', {key: 'slot1_ad2_icon_url', value: $('s1a2-icon').value.trim()});
   await api('/admin/settings', 'PATCH', {key: 'slot2_enabled', value: $('s2-en').checked ? '1' : '0'});
   await api('/admin/settings', 'PATCH', {key: 'slot2_adivery_app_id', value: $('s2-appid').value.trim()});
   await api('/admin/settings', 'PATCH', {key: 'slot2_adivery_placement_id', value: $('s2-place').value.trim()});
@@ -1031,9 +1035,11 @@ async function loadPublicSettings(){ try { const ss = await api('/admin/settings
   $('s1a1-body').value = m.slot1_ad1_body ?? 'عکس دلخواهت رو بساز یا عکست رو با سلیقه‌ی خودت تغییر بده';
   $('s1a1-bazaar').value = m.slot1_ad1_bazaar_url ?? 'bazaar://details?id=ir.inourai.app';
   $('s1a1-site').value = m.slot1_ad1_site_url ?? 'https://inourai.ir';
+  $('s1a1-icon').value = m.slot1_ad1_icon_url || '';
   $('s1a2-en').checked = m.slot1_ad2_enabled === '1';
   $('s1a2-title').value = m.slot1_ad2_title || ''; $('s1a2-body').value = m.slot1_ad2_body || '';
   $('s1a2-bazaar').value = m.slot1_ad2_bazaar_url || ''; $('s1a2-site').value = m.slot1_ad2_site_url || '';
+  $('s1a2-icon').value = m.slot1_ad2_icon_url || '';
   $('s2-en').checked = m.slot2_enabled === '1';
   $('s2-appid').value = m.slot2_adivery_app_id ?? 'ba6b5953-8bbf-46a9-bd80-3e118d14cff5';
   $('s2-place').value = m.slot2_adivery_placement_id ?? 'd7a4eb79-dba7-49ee-ab5f-3225d5aab44b';

@@ -75,12 +75,13 @@ import ir.inourai.newapp.data.Session
 import ir.inourai.newapp.data.Trend
 import ir.inourai.newapp.data.World
 
-/** v19 (6): یک تبلیغِ اسلات ۱ (بنر نورا) — عنوان/متن/لینک بازار/لینک سایت. */
+/** v19 (6): یک تبلیغِ اسلات ۱ (بنر نورا) — عنوان/متن/لینک بازار/لینک سایت/آدرس آیکون. */
 private data class Slot1Ad(
     val title: String,
     val body: String,
     val bazaarUrl: String,
     val siteUrl: String,
+    val iconUrl: String,
 )
 
 /** v19 (6): Adivery.configure یک‌بار در هر پروسس و با همان APP_ID
@@ -185,6 +186,7 @@ fun HomeScreen(onWorld: (Long) -> Unit) {
             body: String?,
             bazaarUrl: String?,
             siteUrl: String?,
+            iconUrl: String?,
         ) {
             if (!settingOn(enabled)) return
             ads += Slot1Ad(
@@ -192,6 +194,7 @@ fun HomeScreen(onWorld: (Long) -> Unit) {
                 body = body ?: "",
                 bazaarUrl = bazaarUrl ?: "",
                 siteUrl = siteUrl ?: "",
+                iconUrl = iconUrl ?: "",
             )
         }
         addSlot1Ad(
@@ -200,6 +203,7 @@ fun HomeScreen(onWorld: (Long) -> Unit) {
             settings?.slot1_ad1_body,
             settings?.slot1_ad1_bazaar_url,
             settings?.slot1_ad1_site_url,
+            settings?.slot1_ad1_icon_url,
         )
         addSlot1Ad(
             settings?.slot1_ad2_enabled,
@@ -207,6 +211,7 @@ fun HomeScreen(onWorld: (Long) -> Unit) {
             settings?.slot1_ad2_body,
             settings?.slot1_ad2_bazaar_url,
             settings?.slot1_ad2_site_url,
+            settings?.slot1_ad2_icon_url,
         )
         slot1Ads = ads
         slot2On = settingOn(settings?.slot2_enabled)
@@ -638,13 +643,14 @@ fun HomeScreen(onWorld: (Long) -> Unit) {
                         }
                     }
                 }
-            }
-        }
-        // v19 (6): اسلات ۱ (بنر نورا) مستقیم زیر بخش ترندها — فقط وقتی
-        // دست‌کم یک تبلیغ روشن است (وگرنه هیچ آیتمی، بدون فضای خالی).
-        if (slot1Ads.isNotEmpty()) {
-            item {
-                Slot1Ads(ads = slot1Ads, isMyket = StoreConfig.STORE_ID == "myket")
+                // v19 fix: اسلات ۱ (بنر نورا) زیر اولین ردیف ترند — فقط
+                // وقتی دست‌کم یک تبلیغ روشن است (وگرنه هیچ آیتمی، بدون
+                // فضای خالی). اسلات ۲ همان‌جای قبلی‌اش زیر ردیف سوم می‌ماند.
+                if (slot1Ads.isNotEmpty()) {
+                    item {
+                        Slot1Ads(ads = slot1Ads, isMyket = StoreConfig.STORE_ID == "myket")
+                    }
+                }
             }
         }
         item {
@@ -741,34 +747,53 @@ private fun Slot1AdBanner(ad: Slot1Ad, isMyket: Boolean) {
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
-            if (ad.title.isNotBlank()) {
-                Text(ad.title, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                Spacer(modifier = Modifier.height(4.dp))
-            }
-            if (ad.body.isNotBlank()) {
-                Text(ad.body, fontSize = 14.sp)
-                Spacer(modifier = Modifier.height(12.dp))
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                // «نصب» فقط در فلِیور بازار؛ لینک خالی یعنی bazaar://
-                // پیش‌فرض اپ نورا.
-                if (!isMyket) {
-                    Button(
-                        onClick = {
-                            openUrl(
-                                ad.bazaarUrl.ifBlank { "bazaar://details?id=ir.inourai.app" },
-                            )
-                        },
-                    ) {
-                        Text("نصب", fontWeight = FontWeight.Bold)
+            // v19 fix: آیکون کوچک کنار عنوان/متن — فقط وقتی آدرسش
+            // پر است؛ خالی یعنی بدون آیکون، بدون جای خالی و بدون فاصله.
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top,
+            ) {
+                if (ad.iconUrl.isNotBlank()) {
+                    AsyncImage(
+                        model = ad.iconUrl,
+                        contentDescription = null,
+                        modifier = Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)),
+                        contentScale = ContentScale.Crop,
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    if (ad.title.isNotBlank()) {
+                        Text(ad.title, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        Spacer(modifier = Modifier.height(4.dp))
+                    }
+                    if (ad.body.isNotBlank()) {
+                        Text(ad.body, fontSize = 14.sp)
                     }
                 }
-                OutlinedButton(
-                    onClick = {
-                        openUrl(ad.siteUrl.ifBlank { "https://inourai.ir" })
-                    },
-                ) {
-                    Text("سایت", fontWeight = FontWeight.Bold)
+            }
+            // v19 fix: هر دکمه فقط وقتی لینکش پر است؛ لینک خالی یعنی
+            // آن دکمه اصلاً نیست. هر دو خالی باشند ردیف دکمه‌ها هم نیست.
+            // «نصب» فقط در فلِیور بازار (در مایکت هیچ‌وقت نیست).
+            val showInstall = !isMyket && ad.bazaarUrl.isNotBlank()
+            val showSite = ad.siteUrl.isNotBlank()
+            if (showInstall || showSite) {
+                Spacer(modifier = Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (showInstall) {
+                        Button(
+                            onClick = { openUrl(ad.bazaarUrl) },
+                        ) {
+                            Text("نصب", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    if (showSite) {
+                        OutlinedButton(
+                            onClick = { openUrl(ad.siteUrl) },
+                        ) {
+                            Text("سایت", fontWeight = FontWeight.Bold)
+                        }
+                    }
                 }
             }
         }
