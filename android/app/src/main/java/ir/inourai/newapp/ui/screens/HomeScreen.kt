@@ -694,10 +694,10 @@ fun HomeScreen(onWorld: (Long) -> Unit) {
     }
 }
 
-/** v19 (6): اسلات ۱ — دو تبلیغ روشن → کاروسل سوایپی (یک تبلیغ در هر
- *  صفحه، نقطه‌ها، پخش خودکار هر ۱۰ ثانیه — سوایپ دستی تایمر را از اول
- *  شروع می‌کند)؛ یک تبلیغ → بنر ثابت؛ هیچ‌کدام → هیچ‌چیز. در فلِیور
- *  مایکت فقط دکمه‌ی «سایت» هست (بدون دکمه‌ی بازار). */
+/** v19 (6): اسلات ۱ — دو تبلیغ روشن → کاروسل سوایپی دستی (یک تبلیغ
+ *  در هر صفحه، نقطه‌ها؛ بدون پخش خودکار — فقط سوایپِ خود کاربر)؛ یک
+ *  تبلیغ → بنر ثابت؛ هیچ‌کدام → هیچ‌چیز. در فلِیور مایکت فقط دکمه‌ی
+ *  «سایت» هست (بدون دکمه‌ی بازار). */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun Slot1Ads(ads: List<Slot1Ad>, isMyket: Boolean) {
@@ -707,13 +707,8 @@ private fun Slot1Ads(ads: List<Slot1Ad>, isMyket: Boolean) {
         return
     }
     val pagerState = rememberPagerState { ads.size }
-    // v19 fix: پخش خودکار هر ۱۰ ثانیه، چرخه‌ای. اثر روی صفحه‌ی جاری
-    // کلید خورده تا سوایپ دستی (یا همان جابه‌جایی خودکار) تایمر را
-    // از اول شروع کند.
-    LaunchedEffect(pagerState.currentPage) {
-        kotlinx.coroutines.delay(10_000)
-        pagerState.animateScrollToPage((pagerState.currentPage + 1) % ads.size)
-    }
+    // v19: بدون پخش خودکار — فقط سوایپِ دستی کاربر (به دستور کاربر
+    // ۲۰۲۶-۱۱-۲۹: پخش خودکار کلاً حذف شد، چون وسط سوایپ گیر می‌کرد).
     Column {
         HorizontalPager(
             state = pagerState,
