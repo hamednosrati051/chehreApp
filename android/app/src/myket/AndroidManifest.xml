@@ -1,8 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- فلِیور مایکت: مجوز پرداخت مایکت + دیده‌شدن پکیج مایکت (API 30+).
      با مجوز پرداخت بازار در یک APK نمی‌آید. -->
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
     <uses-permission android:name="ir.mservices.market.BILLING" />
+    <!-- مجوز پرداخت بازار از مانیفست کتابخانه‌ی Poolakey (وابستگی مشترک
+         هر دو فلِیور) ادغام می‌شود؛ پنل مایکت آن را رد می‌کند، پس فقط
+         در همین فلِیور حذفش می‌کنیم. فلِیور بازار به آن نیاز دارد. -->
+    <uses-permission android:name="com.farsitel.bazaar.permission.PAY_THROUGH_BAZAAR" tools:node="remove" />
     <queries>
         <package android:name="ir.mservices.market" />
     </queries>
