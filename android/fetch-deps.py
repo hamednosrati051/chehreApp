@@ -263,6 +263,10 @@ def main():
         ("com.github.cafebazaar.CafeBazaarAuth", "auth", "1.1.0"),
         # v17: Poolakey (Bazaar's official billing library, JitPack).
         ("com.github.cafebazaar.Poolakey", "poolakey", "2.3.0"),
+        # v19 (9): BazaarUpdater — in-app update from Bazaar (JitPack).
+        ("com.github.cafebazaar", "bazaarUpdater", "1.2.0"),
+        # v19 (6): Adivery SDK — third-party banner ads (Maven Central).
+        ("com.adivery", "sdk", "4.10.0"),
     ]
     queue = deque(seeds)
     seen = set(seeds)

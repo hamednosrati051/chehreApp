@@ -13,11 +13,10 @@ android {
         applicationId = "ir.inourai.newapp"
         minSdk = 26
         targetSdk = 34
-        // v18: ۱۰ آیتم (ادغام آپلود+ساخت، تیکت‌ها، ناج کیفیت هدیه، دکمه‌ی
-        // بازسازی، مودال مقایسه، برچسب کیفیت، نام دنیا، تم تاریک، مودال
-        // پرومو، قیمت اصلی نمایشی پک‌ها).
-        versionCode = 18
-        versionName = "1.8"
+        // v19: ۶ آیتم (مایکت، developer payload، بازیابی خرید،
+        // اسلات‌های تبلیغاتی خانه، BazaarUpdater).
+        versionCode = 19
+        versionName = "1.9"
     }
 
     // دو خروجی از یک کد (v15 برای مایکت): بازار و مایکت — همان versionCode/versionName.
@@ -143,6 +142,16 @@ dependencies {
     // در هر دو فلِیور کامپایل می‌شود ولی فقط فلِیور بازار صدایش می‌زند؛
     // مایکت همان AIDL دستی را دارد (dispatch در Billing).
     implementation("com.github.cafebazaar.Poolakey:poolakey:2.3.0")
+
+    // v19 (9): BazaarUpdater — به‌روزرسانی درون‌برنامه‌ای از بازار (JitPack).
+    // در هر دو فلِیور کامپایل می‌شود ولی فقط فلِیور بازار صدایش می‌زند
+    // (گیت StoreConfig.STORE_ID == "bazaar" در MainActivity).
+    implementation("com.github.cafebazaar:bazaarUpdater:1.2.0")
+
+    // v19 (6): Adivery SDK — بنر تبلیغاتی شخص ثالث، اسلات ۲ خانه
+    // (Maven Central). فقط فلِیور بازار آن را رندر می‌کند؛ در مایکت
+    // هرگز ساخته نمی‌شود.
+    implementation("com.adivery:sdk:4.10.0")
 
     // پین lifecycle روی 2.8.3 — فیکس کرش لانچ:
     // navigation-compose 2.8.0 در NavHost از viewModel()‎ با CreationExtras

@@ -2,6 +2,9 @@ package ir.inourai.newapp.ui.screens
 import ir.inourai.newapp.ui.theme.themed
 
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -25,12 +28,15 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -48,6 +54,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -55,7 +62,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.adivery.sdk.Adivery
+import com.adivery.sdk.AdiveryBannerAdView
+import com.adivery.sdk.BannerSize
 import ir.inourai.newapp.R
+import ir.inourai.newapp.billing.StoreConfig
 import ir.inourai.newapp.data.Announcement
 import ir.inourai.newapp.data.Api
 import ir.inourai.newapp.data.Category
@@ -63,6 +74,31 @@ import ir.inourai.newapp.data.Favorites
 import ir.inourai.newapp.data.Session
 import ir.inourai.newapp.data.Trend
 import ir.inourai.newapp.data.World
+
+/** v19 (6): یک تبلیغِ اسلات ۱ (بنر نورا) — عنوان/متن/لینک بازار/لینک سایت. */
+private data class Slot1Ad(
+    val title: String,
+    val body: String,
+    val bazaarUrl: String,
+    val siteUrl: String,
+)
+
+/** v19 (6): Adivery.configure یک‌بار در هر پروسس و با همان APP_ID
+ *  صدا زده می‌شود؛ APP_ID از تنظیمات سرور می‌آید، پس configure این‌جا
+ *  (lazy، موقع ساخت اولین بنر) انجام می‌شود نه در onCreate. */
+private object AdiveryInit {
+    private var configuredAppId: String? = null
+
+    fun ensure(context: Context, appId: String) {
+        if (configuredAppId == appId) return
+        try {
+            val app = context.applicationContext as android.app.Application
+            Adivery.configure(app, appId)
+            configuredAppId = appId
+        } catch (_: Exception) {
+        }
+    }
+}
 
 /** خانه، هم‌شکل اپ مرجع: سربرگ برند + چیپ دسته‌ها + ردیف ترندها
  *  (کاروسل با نقطه‌ها) + آواتارهای دایره‌ای + شبکه‌ی تازه‌ها. */
@@ -93,6 +129,15 @@ fun HomeScreen(onWorld: (Long) -> Unit) {
     var promoTitle by remember { mutableStateOf("") }
     var promoBody by remember { mutableStateOf("") }
     var promoShowNumber by remember { mutableStateOf(0) }
+    // v19 (6): اسلات‌های تبلیغاتی خانه — از همان publicSettings خوانده
+    // می‌شوند؛ خالی یعنی اسلات رندر نمی‌شود (بدون placeholder).
+    var slot1Ads by remember { mutableStateOf<List<Slot1Ad>>(emptyList()) }
+    var slot2On by remember { mutableStateOf(false) }
+    var slot2AppId by remember { mutableStateOf("") }
+    var slot2PlacementId by remember { mutableStateOf("") }
+    // اسلات ۲ فقط در فلِیور بازار و وقتی روشن است و هر دو شناسه هست.
+    val slot2Visible = StoreConfig.STORE_ID == "bazaar" &&
+        slot2On && slot2AppId.isNotBlank() && slot2PlacementId.isNotBlank()
     LaunchedEffect(Unit) {
         val settings = try {
             Api.service.publicSettings()
@@ -127,6 +172,46 @@ fun HomeScreen(onWorld: (Long) -> Unit) {
                 if (showGift) promoPending = true else showPromo = true
             }
         }
+        // v19 (6): اسلات‌های تبلیغاتی — همان الگوی پرومو (رشته‌ی «1» یعنی
+        // روشن). هر تبلیغِ روشن با عنوان/متن/لینک‌هایش می‌آید؛ خاموش‌ها
+        // اصلاً در فهرست نیستند، پس بنری هم رندر نمی‌شود.
+        fun settingOn(v: String?): Boolean {
+            return v != null && v != "0" && !v.equals("false", ignoreCase = true)
+        }
+        val ads = mutableListOf<Slot1Ad>()
+        fun addSlot1Ad(
+            enabled: String?,
+            title: String?,
+            body: String?,
+            bazaarUrl: String?,
+            siteUrl: String?,
+        ) {
+            if (!settingOn(enabled)) return
+            ads += Slot1Ad(
+                title = title ?: "",
+                body = body ?: "",
+                bazaarUrl = bazaarUrl ?: "",
+                siteUrl = siteUrl ?: "",
+            )
+        }
+        addSlot1Ad(
+            settings?.slot1_ad1_enabled,
+            settings?.slot1_ad1_title,
+            settings?.slot1_ad1_body,
+            settings?.slot1_ad1_bazaar_url,
+            settings?.slot1_ad1_site_url,
+        )
+        addSlot1Ad(
+            settings?.slot1_ad2_enabled,
+            settings?.slot1_ad2_title,
+            settings?.slot1_ad2_body,
+            settings?.slot1_ad2_bazaar_url,
+            settings?.slot1_ad2_site_url,
+        )
+        slot1Ads = ads
+        slot2On = settingOn(settings?.slot2_enabled)
+        slot2AppId = settings?.slot2_adivery_app_id ?: ""
+        slot2PlacementId = settings?.slot2_adivery_placement_id ?: ""
     }
     if (showGift) {
         val dismissGift: () -> Unit = {
@@ -513,6 +598,13 @@ fun HomeScreen(onWorld: (Long) -> Unit) {
                     }
                 }
             }
+            // v19 (6): اسلات ۲ (ادیوری) زیر ردیف سوم ترند — فقط وقتی
+            // روشن است و شناسه‌ها هستند (وگرنه اصلاً آیتمی نیست).
+            if (index == 2 && slot2Visible) {
+                item {
+                    AdiveryBannerSlot(slot2AppId, slot2PlacementId)
+                }
+            }
             if (index == 0) {
                 item {
                     Row(
@@ -548,6 +640,13 @@ fun HomeScreen(onWorld: (Long) -> Unit) {
                 }
             }
         }
+        // v19 (6): اسلات ۱ (بنر نورا) مستقیم زیر بخش ترندها — فقط وقتی
+        // دست‌کم یک تبلیغ روشن است (وگرنه هیچ آیتمی، بدون فضای خالی).
+        if (slot1Ads.isNotEmpty()) {
+            item {
+                Slot1Ads(ads = slot1Ads, isMyket = StoreConfig.STORE_ID == "myket")
+            }
+        }
         item {
             Text("تازه‌های هفته", fontWeight = FontWeight.Bold, fontSize = 18.sp)
         }
@@ -581,6 +680,121 @@ fun HomeScreen(onWorld: (Long) -> Unit) {
             }
         }
     }
+    }
+}
+
+/** v19 (6): اسلات ۱ — دو تبلیغ روشن → کاروسل سوایپی (یک تبلیغ در هر
+ *  صفحه، نقطه‌ها، بدون پخش خودکار)؛ یک تبلیغ → بنر ثابت؛ هیچ‌کدام →
+ *  هیچ‌چیز. در فلِیور مایکت فقط دکمه‌ی «سایت» هست (بدون دکمه‌ی بازار). */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun Slot1Ads(ads: List<Slot1Ad>, isMyket: Boolean) {
+    if (ads.isEmpty()) return
+    if (ads.size == 1) {
+        Slot1AdBanner(ad = ads[0], isMyket = isMyket)
+        return
+    }
+    val pagerState = rememberPagerState { ads.size }
+    Column {
+        HorizontalPager(
+            state = pagerState,
+            modifier = Modifier.fillMaxWidth(),
+        ) { page ->
+            Slot1AdBanner(ad = ads[page], isMyket = isMyket)
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Spacer(modifier = Modifier.weight(1f))
+            repeat(ads.size) { i ->
+                Box(
+                    modifier = Modifier
+                        .size(if (i == pagerState.currentPage) 8.dp else 6.dp)
+                        .background(
+                            if (i == pagerState.currentPage) MaterialTheme.colorScheme.primary
+                            else themed(Color.LightGray, Color(0xFF4A5568)),
+                            CircleShape,
+                        ),
+                )
+            }
+            Spacer(modifier = Modifier.weight(1f))
+        }
+    }
+}
+
+@Composable
+private fun Slot1AdBanner(ad: Slot1Ad, isMyket: Boolean) {
+    val context = LocalContext.current
+    fun openUrl(url: String) {
+        if (url.isBlank()) return
+        try {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        } catch (_: Exception) {
+        }
+    }
+    Card(
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = themed(Color.White, Color(0xFF1E293B))),
+        elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+            if (ad.title.isNotBlank()) {
+                Text(ad.title, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                Spacer(modifier = Modifier.height(4.dp))
+            }
+            if (ad.body.isNotBlank()) {
+                Text(ad.body, fontSize = 14.sp)
+                Spacer(modifier = Modifier.height(12.dp))
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                // «نصب» فقط در فلِیور بازار؛ لینک خالی یعنی bazaar://
+                // پیش‌فرض اپ نورا.
+                if (!isMyket) {
+                    Button(
+                        onClick = {
+                            openUrl(
+                                ad.bazaarUrl.ifBlank { "bazaar://details?id=ir.inourai.app" },
+                            )
+                        },
+                    ) {
+                        Text("نصب", fontWeight = FontWeight.Bold)
+                    }
+                }
+                OutlinedButton(
+                    onClick = {
+                        openUrl(ad.siteUrl.ifBlank { "https://inourai.ir" })
+                    },
+                ) {
+                    Text("سایت", fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}
+
+/** v19 (6): اسلات ۲ — بنر ادیوری 320×50 (BANNER). فقط در فلِیور بازار
+ *  ساخته می‌شود؛ configure با APP_ID تنظیمات سرور، یک‌بار در هر پروسس. */
+@Composable
+private fun AdiveryBannerSlot(appId: String, placementId: String) {
+    val context = LocalContext.current
+    Box(
+        modifier = Modifier.fillMaxWidth(),
+        contentAlignment = Alignment.Center,
+    ) {
+        AndroidView(
+            modifier = Modifier.width(320.dp).height(50.dp),
+            factory = { ctx ->
+                AdiveryInit.ensure(ctx, appId)
+                AdiveryBannerAdView(ctx).apply {
+                    setPlacementId(placementId)
+                    setBannerSize(BannerSize.BANNER)
+                    loadAd()
+                }
+            },
+        )
     }
 }
 

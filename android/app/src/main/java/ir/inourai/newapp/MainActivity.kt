@@ -83,6 +83,10 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.farsitel.bazaar.core.BazaarSignIn
 import com.farsitel.bazaar.core.callback.BazaarSignInCallback
+import com.farsitel.bazaar.updater.BazaarUpdater
+import com.farsitel.bazaar.updater.NewVersionState
+import com.farsitel.bazaar.updater.OnInstallDownloadedUpdateResult
+import com.farsitel.bazaar.updater.OnNewVersionStateResult
 import ir.inourai.newapp.billing.Billing
 import ir.inourai.newapp.billing.StoreConfig
 import ir.inourai.newapp.data.Api
@@ -283,6 +287,9 @@ fun App(initialGenId: Long = -1L) {
     // به‌روزرسانی. هر دو بی‌صدا و fail-open هستند؛ هیچ‌کدام کاربر را
     // مسدود نمی‌کند و هیچ پیامکی فرستاده نمی‌شود.
     var showUpdateDialog by remember { mutableStateOf(false) }
+    // v19 (9): تایید دیالوگِ به‌روزرسانی از راه BazaarUpdater (فقط
+    // فلِیور بازار)؛ false یعنی همان intent قدیمی bazaar://details.
+    var updateViaBazaarUpdater by remember { mutableStateOf(false) }
     // v17 (S2): تنظیمات عمومی برای لینک مایکت در دیالوگ به‌روزرسانی.
     var pubSettings by remember { mutableStateOf(PublicSettings()) }
     LaunchedEffect(Unit) {
@@ -335,11 +342,58 @@ fun App(initialGenId: Long = -1L) {
             } catch (_: Exception) {
                 0
             }
-            if (cfg.min_app_version_code > installedVersionCode) {
+            // v19 (0): فلِیور مایکت مقدار جدای خودش را می‌خواند؛
+            // بازار دقیقاً همان min_app_version_code قبلی.
+            val minVersion = if (StoreConfig.STORE_ID == "myket") {
+                cfg.min_app_version_code_myket
+            } else {
+                cfg.min_app_version_code
+            }
+            if (minVersion > installedVersionCode) {
                 showUpdateDialog = true
             }
         } catch (_: Exception) {
             // خطا در خواندن تنظیمات یعنی هیچ اعلانی (fail-open).
+        }
+        // v19 (9): BazaarUpdater — فقط فلِیور بازار، روی دیالوگِ
+        // نرمِ موجود سوار می‌شود؛ گیت نسخه‌ی حداقلی سرور دست نمی‌خورد.
+        if (StoreConfig.STORE_ID == "bazaar") {
+            try {
+                BazaarUpdater.getNewVersionState(
+                    context,
+                    object : OnNewVersionStateResult {
+                        override fun onResult(result: com.farsitel.bazaar.updater.NewVersionStateResult) {
+                            when (result.getState()) {
+                                NewVersionState.NEW_VERSION_AVAILABLE -> {
+                                    showUpdateDialog = true
+                                    updateViaBazaarUpdater = true
+                                }
+                                NewVersionState.NEW_VERSION_DOWNLOADED -> {
+                                    // نصبِ نسخه‌ی دانلودشده فقط در پیش‌زمینه
+                                    // ممکن است؛ این‌جا در ترکیبِ فعال هستیم.
+                                    try {
+                                        BazaarUpdater.installDownloadedUpdate(
+                                            context,
+                                            object : OnInstallDownloadedUpdateResult {
+                                                override fun onResult(
+                                                    result: com.farsitel.bazaar.updater.InstallDownloadedUpdateResult,
+                                                ) {
+                                                }
+                                            },
+                                        )
+                                    } catch (_: Exception) {
+                                    }
+                                }
+                                else -> {
+                                    // NO_NEW_VERSION → هیچ؛ UNKNOWN → بی‌صدا.
+                                }
+                            }
+                        }
+                    },
+                )
+            } catch (_: Exception) {
+                // بازار نصب نیست یا خطا — fail-open، دیالوگ قدیمی سر جایش است.
+            }
         }
     }
     DisposableEffect(lifecycleOwner) {
@@ -350,6 +404,25 @@ fun App(initialGenId: Long = -1L) {
                     notificationsEnabled = nm.areNotificationsEnabled()
                 } catch (_: Exception) {
                     notificationsEnabled = true
+                }
+                // v19 (5): بازیابی خرید در هر بازگشت به اپ، نه فقط
+                // موقع شروع — اگر کاربر بعد از پرداخت در بازار، اپ را
+                // بسته بود، توکنِ ذخیره‌شده و خریدهای owned این‌جا
+                // وریفای می‌شوند. بی‌صدا و fail-open: خطا فقط لاگ
+                // می‌شود و در resume بعدی دوباره تلاش می‌شود.
+                if (Session.token != null) {
+                    scope.launch {
+                        try {
+                            Billing.retryPendingVerify(context)
+                        } catch (e: Exception) {
+                            Log.e("ChehreSaz", "retryPendingVerify failed", e)
+                        }
+                        try {
+                            Billing.recoverPurchases(context)
+                        } catch (e: Exception) {
+                            Log.e("ChehreSaz", "recoverPurchases on resume failed", e)
+                        }
+                    }
                 }
             }
         }
@@ -636,22 +709,36 @@ fun App(initialGenId: Long = -1L) {
                                 } catch (_: Exception) {
                                 }
                             } else {
-                                try {
-                                    context.startActivity(
-                                        Intent(
-                                            Intent.ACTION_VIEW,
-                                            Uri.parse("bazaar://details?id=${context.packageName}"),
-                                        ),
-                                    )
-                                } catch (_: Exception) {
+                                // v19 (9): اگر BazaarUpdater نسخه‌ی جدید
+                                // دیده باشد، به‌روزرسانی درون‌برنامه‌ای؛
+                                // اگر SDK خطا داد، همان intent قدیمی.
+                                var updated = false
+                                if (updateViaBazaarUpdater) {
+                                    try {
+                                        BazaarUpdater.updateApplication(context)
+                                        updated = true
+                                    } catch (_: Exception) {
+                                        updated = false
+                                    }
+                                }
+                                if (!updated) {
                                     try {
                                         context.startActivity(
                                             Intent(
                                                 Intent.ACTION_VIEW,
-                                                Uri.parse("https://cafebazaar.ir/app/${context.packageName}"),
+                                                Uri.parse("bazaar://details?id=${context.packageName}"),
                                             ),
                                         )
                                     } catch (_: Exception) {
+                                        try {
+                                            context.startActivity(
+                                                Intent(
+                                                    Intent.ACTION_VIEW,
+                                                    Uri.parse("https://cafebazaar.ir/app/${context.packageName}"),
+                                                ),
+                                            )
+                                        } catch (_: Exception) {
+                                        }
                                     }
                                 }
                             }

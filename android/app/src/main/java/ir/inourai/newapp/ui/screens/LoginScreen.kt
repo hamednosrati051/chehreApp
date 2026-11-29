@@ -59,7 +59,10 @@ fun LoginScreen(onDone: () -> Unit) {
     val context = LocalContext.current
     // v13: Bazaar login اول است؛ OTP فقط وقتی نشان داده می‌شود که
     // کاربر «ورود با موبایل» را بزند یا ورود با بازار ناموفق باشد.
-    var showOtp by remember { mutableStateOf(false) }
+    // v19 (0): فلِیور مایکت پیش‌فرض با OTP شروع می‌کند (ورود با بازار
+    // آنجا پیش‌فرض خاموش است)؛ اگر تنظیم سرور آن را روشن کند، به
+    // صفحه‌ی اول (بازار) برمی‌گردد.
+    var showOtp by remember { mutableStateOf(StoreConfig.STORE_ID == "myket") }
     var mobile by remember { mutableStateOf("") }
     var code by remember { mutableStateOf("") }
     var sent by remember { mutableStateOf(false) }
@@ -129,15 +132,26 @@ fun LoginScreen(onDone: () -> Unit) {
     }
     // وعده‌ی هدیه فقط وقتی تنظیم روشن است؛ خطا در خواندن یعنی متن فعلی می‌ماند.
     var giftOn by remember { mutableStateOf(true) }
+    // v19 (0): ورود با بازار در فلِیور مایکت — پیش‌فرض خاموش است
+    // (کلید myket_bazaar_login_disabled: «1» یا نبودن یعنی خاموش؛ فقط
+    // «0» یعنی روشن). در فلِیور بازار همیشه روشن است و دست نمی‌خورد.
+    var bazaarLoginAllowed by remember { mutableStateOf(StoreConfig.STORE_ID != "myket") }
     LaunchedEffect(Unit) {
         try {
-            val v = Api.service.publicSettings().entry_gift_enabled
+            val settings = Api.service.publicSettings()
+            val v = settings.entry_gift_enabled
             giftOn = v != "0" && !v.equals("false", ignoreCase = true)
+            if (StoreConfig.STORE_ID == "myket") {
+                bazaarLoginAllowed = settings.myket_bazaar_login_disabled == "0"
+                // اگر سرور ورود با بازار را در مایکت روشن کرده باشد،
+                // صفحه‌ی اول (بازار) نشان داده می‌شود.
+                if (bazaarLoginAllowed) showOtp = false
+            }
         } catch (_: Exception) { }
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-    if (!showOtp) {
+    if (!showOtp && bazaarLoginAllowed) {
         // v13: انتخاب روش ورود — دکمه‌ی بازار بزرگ و سبز و اول،
         // «ورود با موبایل» کوچک و ساده زیر آن.
         Column(
@@ -210,7 +224,7 @@ fun LoginScreen(onDone: () -> Unit) {
                     onClick = {
                         scope.launch {
                             try {
-                                val resp = Api.service.otpRequest(OtpRequest(mobile))
+                                val resp = Api.service.otpRequest(OtpRequest(mobile, store = StoreConfig.STORE_ID))
                                 if (resp.isSuccessful) {
                                     otpInlineError = null
                                     showBazaarFallback = false
@@ -219,7 +233,14 @@ fun LoginScreen(onDone: () -> Unit) {
                                     // v16: ورود با پیامک از ادمین خاموش است؛
                                     // کاربر به ورود با بازار هدایت می‌شود.
                                     503 -> {
-                                        otpInlineError = "ورود با پیامک غیرفعال است؛ لطفاً از ورود با بازار استفاده کنید"
+                                        // v19 (0): در مایکت ورود با بازار
+                                        // پیش‌فرض خاموش است، پس ارجاع به
+                                        // آن داده نمی‌شود.
+                                        otpInlineError = if (StoreConfig.STORE_ID == "myket" && !bazaarLoginAllowed) {
+                                            "ورود با پیامک غیرفعال است"
+                                        } else {
+                                            "ورود با پیامک غیرفعال است؛ لطفاً از ورود با بازار استفاده کنید"
+                                        }
                                         showBazaarFallback = true
                                         showError(otpInlineError!!)
                                     }
@@ -253,7 +274,9 @@ fun LoginScreen(onDone: () -> Unit) {
             otpInlineError?.let {
                 Text(it, color = themed(Color(0xFFB00020), Color(0xFFFF8A80)), fontSize = 14.sp)
             }
-            if (showBazaarFallback) {
+            // v19 (0): دکمه‌ی «ورود با بازار» فقط وقتی ورود با بازار در
+            // همین فلِیور مجاز است (در مایکتِ پیش‌فرض هرگز نمی‌آید).
+            if (showBazaarFallback && bazaarLoginAllowed) {
                 Button(
                     onClick = { startBazaarSignIn() },
                     modifier = Modifier.fillMaxWidth().height(56.dp),

@@ -4,4 +4,9 @@
      مایکت در یک APK نمی‌آید. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="com.farsitel.bazaar.permission.PAY_THROUGH_BAZAAR" />
+    <!-- v19 (0): دیده‌شدن پکیج بازار روی API 30+ (درس نورا v1) — فقط
+         در همین فلِیور؛ مایکت این پکیج را نمی‌بیند. -->
+    <queries>
+        <package android:name="com.farsitel.bazaar" />
+    </queries>
 </manifest>

@@ -27,7 +27,7 @@ import retrofit2.http.Path
 // TODO: با آدرس واقعی بک‌اند خود اپ عوض شود.
 private const val BASE_URL = "https://chehre.inourai.ir/api/v1/"
 
-data class OtpRequest(val mobile: String)
+data class OtpRequest(val mobile: String, val store: String? = null)
 // v16: store اختیاری است (bazaar/myket)؛ نبودنش یعنی رفتار قدیمی.
 data class OtpVerify(val mobile: String, val code: String, val store: String? = null)
 data class TokenResponse(val token: String, val is_new: Boolean? = null)
@@ -35,7 +35,7 @@ data class TokenResponse(val token: String, val is_new: Boolean? = null)
 data class BazaarLoginRequest(val account_id: String, val store: String? = null)
 data class BazaarLinkRequest(val account_id: String, val store: String? = null)
 data class BazaarLinkResponse(val ok: Boolean)
-data class AppConfig(val min_app_version_code: Int = 0)
+data class AppConfig(val min_app_version_code: Int = 0, val min_app_version_code_myket: Int = 0)
 data class MeResponse(val mobile_masked: String)
 data class FavoriteRequest(val world_id: Long)
 data class Category(val id: Long, val name: String, val slug: String)
@@ -117,6 +117,11 @@ data class Pack(
     // v17 فالبک یک‌باره: اگر روشن باشد، بعد از خطای واقعی یک درگاه،
     // دکمه‌ی درگاه دیگر یک بار نشان داده می‌شود (حتی با پرچم خاموش).
     val show_fallback_button: Boolean = false,
+    // v19 (0): پرچم‌های جدا برای فلِیور مایکت — بک‌اند روی هر ۵ پک
+    // می‌فرستد؛ پیش‌فرض‌ها همان پیش‌فرض‌های سرورند.
+    val myket_enabled: Boolean = true,
+    val myket_zibal_enabled: Boolean = false,
+    val show_fallback_button_myket: Boolean = false,
     // v18 (10): قیمت اصلی (نمایشی)؛ null یعنی تخفیفی نیست و فقط
     // قیمت پرداختی نشان داده می‌شود.
     val original_price_toman: Int? = null,
@@ -137,7 +142,7 @@ data class PendingPurchaseCreated(val id: Long, val status: String)
 // fallback=true یعنی دکمه‌ی جایگزین یک‌باره بعد از خطای بازار است؛
 // سرور فقط وقتی تنظیم show_fallback_button همان پک روشن باشد، با
 // پرچم خاموش هم می‌سازد.
-data class ZibalPurchaseRequest(val pack_id: Long, val fallback: Boolean = false)
+data class ZibalPurchaseRequest(val pack_id: Long, val fallback: Boolean = false, val store: String? = null)
 data class ZibalPurchaseCreated(val purchase_id: Long, val payment_url: String, val status: String)
 data class ZibalRecheckResponse(
     val id: Long,
@@ -251,6 +256,25 @@ data class PublicSettings(
     val promo_modal_body: String? = null,
     val promo_modal_show_number: String? = null,
     val promo_modal_enabled: String? = null,
+    // v19 (0): ورود با بازار در فلِیور مایکت خاموش است؟ «1» یا نبودن
+    // کلید یعنی خاموش (پیش‌فرض)؛ فقط «0» یعنی روشن.
+    val myket_bazaar_login_disabled: String? = null,
+    // v19 (6): اسلات ۱ — بنر نورا (دو تبلیغ جدا، هر کدام روشن/عنوان/
+    // متن/لینک بازار/لینک سایت)؛ اسلات ۲ — بنر ادیوری (روشن + دو شناسه).
+    // رشته‌ای‌اند مثل کلیدهای پرومو؛ null یعنی کلید هنوز در پاسخ نیست.
+    val slot1_ad1_enabled: String? = null,
+    val slot1_ad1_title: String? = null,
+    val slot1_ad1_body: String? = null,
+    val slot1_ad1_bazaar_url: String? = null,
+    val slot1_ad1_site_url: String? = null,
+    val slot1_ad2_enabled: String? = null,
+    val slot1_ad2_title: String? = null,
+    val slot1_ad2_body: String? = null,
+    val slot1_ad2_bazaar_url: String? = null,
+    val slot1_ad2_site_url: String? = null,
+    val slot2_enabled: String? = null,
+    val slot2_adivery_app_id: String? = null,
+    val slot2_adivery_placement_id: String? = null,
 )
 
 interface ApiService {

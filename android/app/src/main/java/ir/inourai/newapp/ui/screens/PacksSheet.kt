@@ -46,6 +46,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import ir.inourai.newapp.billing.Billing
 import ir.inourai.newapp.billing.BillingLaunchException
+import ir.inourai.newapp.billing.StoreConfig
 import ir.inourai.newapp.data.Api
 import ir.inourai.newapp.data.Pack
 import ir.inourai.newapp.data.Session
@@ -87,6 +88,15 @@ fun PacksSheet(
     var fallbackOffer by remember { mutableStateOf<Pair<Long, String>?>(null) }
     var fallbackUsed by remember { mutableStateOf(false) }
     val loggedIn = Session.token != null
+    // v19 (0): پرچم‌ها/برچسب‌ها بر اساس فلِیور همین بیلد — بازار دقیقاً
+    // مثل قبل، مایکت با پرچم‌های جدای خودش. نام استور برای پیام فالبک.
+    val isMyket = StoreConfig.STORE_ID == "myket"
+    val storeName = if (isMyket) "مایکت" else "بازار"
+    fun storeEnabled(p: Pack) = if (isMyket) p.myket_enabled else p.bazaar_enabled
+    fun zibalEnabled(p: Pack) = if (isMyket) p.myket_zibal_enabled else p.zibal_enabled
+    fun fallbackEnabled(p: Pack) = if (isMyket) p.show_fallback_button_myket else p.show_fallback_button
+    // دکمه‌ی استور: بازار همان «خرید» قبلی؛ مایکت «پرداخت با مایکت».
+    val storeButtonLabel = if (isMyket) "پرداخت با مایکت" else "خرید"
 
     LaunchedEffect(Unit) {
         packs = try {
@@ -142,7 +152,12 @@ fun PacksSheet(
                         onError("نتیجه‌ی خرید خوانا نبود")
                         return@launch
                     }
-                val gift = Billing.verifyAndConsume(context, purchase, pendingPurchaseId)
+                // v19 (5): توکن همان لحظه ذخیره می‌شود تا اگر وریفای
+                // ناتمام ماند، در resume بعدی دوباره وریفای شود. پک از
+                // فهرستِ همین شیت (بدون تماس شبکه) پیدا می‌شود.
+                Billing.persistUnverifiedPurchase(context, purchase)
+                val packId = packs.firstOrNull { it.bazaar_sku == purchase.sku }?.id
+                val gift = Billing.verifyAndConsume(context, purchase, packId = packId, pendingId = pendingPurchaseId)
                 pendingPurchaseId = null
                 onPurchased()
                 if (gift > 0) onGift(gift)
@@ -174,7 +189,9 @@ fun PacksSheet(
                         onError("خرید لغو شد")
                         return@launch
                     }
-                    val gift = Billing.verifyAndConsume(context, purchase, pendingPurchaseId)
+                    // v19 (5): پک همین‌جا معلوم است — وریفای دیگر
+                    // packs() نمی‌زند.
+                    val gift = Billing.verifyAndConsume(context, purchase, packId = p.id, pendingId = pendingPurchaseId)
                     pendingPurchaseId = null
                     onPurchased()
                     if (gift > 0) onGift(gift)
@@ -188,7 +205,7 @@ fun PacksSheet(
                 // v17 فالبک: فقط خطای راه‌اندازی خرید (BillingLaunchException) —
                 // نه لغو کاربر (null برمی‌گردد، نه استثنا) و نه خطای وریفای
                 // بعد از پرداخت — پیشنهاد یک‌باره‌ی درگاه دیگر را می‌آورد.
-                if (e is BillingLaunchException && p.show_fallback_button && !fallbackUsed) {
+                if (e is BillingLaunchException && fallbackEnabled(p) && !fallbackUsed) {
                     fallbackOffer = p.id to "zibal"
                 }
                 onError(billingErrorMessage(e))
@@ -212,12 +229,12 @@ fun PacksSheet(
         scope.launch {
             buyingSku = p.bazaar_sku
             try {
-                val created = Api.service.createZibalPurchase(ZibalPurchaseRequest(pack_id = p.id, fallback = fallback))
+                val created = Api.service.createZibalPurchase(ZibalPurchaseRequest(pack_id = p.id, fallback = fallback, store = StoreConfig.STORE_ID))
                 context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(created.payment_url)))
             } catch (e: Exception) {
                 // v17 فالبک: خطای ساخت زیبال (قبل از باز شدن مرورگر) —
                 // پیشنهاد یک‌باره‌ی بازار را می‌آورد.
-                if (p.show_fallback_button && !fallbackUsed) {
+                if (fallbackEnabled(p) && !fallbackUsed) {
                     fallbackOffer = p.id to "bazaar"
                 }
                 onError("خرید ناموفق بود؛ دوباره تلاش کن")
@@ -310,18 +327,19 @@ fun PacksSheet(
                                 )
                             }
                         }
-                        // v17: هر پک دو دکمه دارد — بازار بالا، زیبال زیر آن؛
-                        // هر کدام فقط وقتی هست که پرچم همان پک روشن باشد.
+                        // v17: هر پک دو دکمه دارد — استور بالا، زیبال زیر آن؛
+                        // هر کدام فقط وقتی هست که پرچم همان پک در همین
+                        // فلِیور روشن باشد (v19: مایکت پرچم‌های خودش را دارد).
                         Column(horizontalAlignment = Alignment.End) {
-                            if (p.bazaar_enabled) {
+                            if (storeEnabled(p)) {
                                 Button(
                                     onClick = { buy(p) },
                                     enabled = buyingSku == null,
                                 ) {
-                                    Text(if (buyingSku == p.bazaar_sku) "در حال اتصال…" else "خرید")
+                                    Text(if (buyingSku == p.bazaar_sku) "در حال اتصال…" else storeButtonLabel)
                                 }
                             }
-                            if (p.zibal_enabled) {
+                            if (zibalEnabled(p)) {
                                 Spacer(modifier = Modifier.height(8.dp))
                                 // v17: دکمه‌ی زیبال دقیقاً همان دکمه‌ی بازار است
                                 // (Button پر، نه Outlined) — فقط متنش فرق می‌کند.
@@ -338,7 +356,7 @@ fun PacksSheet(
                             if (fallbackOffer?.first == p.id && fallbackOffer?.second == "zibal") {
                                 Spacer(modifier = Modifier.height(8.dp))
                                 Text(
-                                    "پرداخت با بازار نشد؛ با زیبال امتحان کن؟",
+                                    "پرداخت با $storeName نشد؛ با زیبال امتحان کن؟",
                                     fontSize = 12.sp,
                                 )
                                 Spacer(modifier = Modifier.height(4.dp))
@@ -352,7 +370,7 @@ fun PacksSheet(
                             if (fallbackOffer?.first == p.id && fallbackOffer?.second == "bazaar") {
                                 Spacer(modifier = Modifier.height(8.dp))
                                 Text(
-                                    "پرداخت با زیبال نشد؛ با بازار امتحان کن؟",
+                                    "پرداخت با زیبال نشد؛ با $storeName امتحان کن؟",
                                     fontSize = 12.sp,
                                 )
                                 Spacer(modifier = Modifier.height(4.dp))
@@ -360,7 +378,7 @@ fun PacksSheet(
                                     onClick = { fallbackUsed = true; fallbackOffer = null; buy(p) },
                                     enabled = buyingSku == null,
                                 ) {
-                                    Text(if (buyingSku == p.bazaar_sku) "در حال اتصال…" else "خرید")
+                                    Text(if (buyingSku == p.bazaar_sku) "در حال اتصال…" else storeButtonLabel)
                                 }
                             }
                         }

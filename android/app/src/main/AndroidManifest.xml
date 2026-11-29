@@ -10,11 +10,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
 
-    <!-- از اول آمده تا پرداخت بازار روی API 30+ بدون مشکل کار کند (درس نورا v1). -->
-    <queries>
-        <package android:name="com.farsitel.bazaar" />
-    </queries>
-
+    <!-- v19 (0): دیده‌شدن پکیج بازار فقط در مانیفست فلِیور بازار است؛
+         فلِیور مایکت پکیج بازار را نمی‌بیند (مانیفست خودش مایکت را دارد). -->
     <!-- TEST-ONLY: cleartext to the test backend IP. The release build MUST remove this (HTTPS + domain). -->
     <application
         android:label="چهره‌ساز"
