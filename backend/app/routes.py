@@ -4620,6 +4620,62 @@ def admin_upload_world_sample(world_id):
     return jsonify({"sample_image_url": url})
 
 
+# ---------------- admin: ad-slot icon upload ----------------
+
+AD_ICON_EXTS = {"png", "jpg", "jpeg", "webp"}
+AD_ICON_MIMES = {"image/png", "image/jpeg", "image/webp"}
+AD_ICON_MAX_BYTES = 2 * 1024 * 1024
+AD_ICON_BASE_URL = "https://chehre.inourai.ir/static/ad-icons"
+
+
+@admin_bp.post("/admin/ad-icon")
+def admin_upload_ad_icon():
+    """آیکون تبلیغ ۱ یا ۲ بنر اول را ذخیره می‌کند و URL را در همان
+    کلید تنظیمات (slot1_ad*_icon_url) می‌نویسد؛ اپ بدون هیچ تغییری
+    همان URL را می‌خواند. نام فایل ثابت است؛ آپلود دوباره فایل
+    قبلیِ همان تبلیغ را جایگزین می‌کند (با پسوند دیگر هم فایل
+    قدیمی پاک می‌شود تا یتیم نماند — فقط داخل ad-icons/)."""
+    token = current_app.config.get("ADMIN_TOKEN") or ""
+    if not token:
+        return jsonify({"error": "admin not configured"}), 503
+    tok = request.headers.get("X-Admin-Token", "")
+    if not (tok and _admin_jwt_ok(tok)) and tok != token:
+        return jsonify({"error": "unauthorized"}), 401
+    ad = (request.form.get("ad") or "").strip()
+    if ad not in ("1", "2"):
+        return jsonify({"error": "ad must be 1 or 2"}), 400
+    f = request.files.get("file")
+    if not f or not f.filename:
+        return jsonify({"error": "file required"}), 400
+    ext = f.filename.rsplit(".", 1)[-1].lower() if "." in f.filename else ""
+    if ext not in AD_ICON_EXTS or (f.mimetype or "") not in AD_ICON_MIMES:
+        return jsonify({"error": "only png/jpg/webp images allowed"}), 400
+    data = f.read()
+    if len(data) > AD_ICON_MAX_BYTES:
+        return jsonify({"error": "file too large (max 2MB)"}), 400
+    filename = f"slot1-ad{ad}-icon.{ext}"
+    dest_dir = os.path.join(current_app.static_folder, "ad-icons")
+    os.makedirs(dest_dir, exist_ok=True)
+    for old in os.listdir(dest_dir):
+        if old.startswith(f"slot1-ad{ad}-icon.") and old != filename:
+            try:
+                os.remove(os.path.join(dest_dir, old))
+            except OSError:
+                pass
+    with open(os.path.join(dest_dir, filename), "wb") as fh:
+        fh.write(data)
+    key = f"slot1_ad{ad}_icon_url"
+    url = AD_ICON_BASE_URL + "/" + filename
+    row = AppSetting.query.get(key)
+    if row:
+        row.value = url
+    else:
+        row = AppSetting(key=key, value=url)
+        db.session.add(row)
+    db.session.commit()
+    return jsonify({"url": url})
+
+
 # ---------------- admin: announcements + push notifications ----------------
 
 

@@ -410,13 +410,23 @@
       <textarea id="s1a1-body" rows="2" placeholder="متن تبلیغ ۱"></textarea>
       <input id="s1a1-bazaar" placeholder="لینک بازار تبلیغ ۱" dir="ltr">
       <input id="s1a1-site" placeholder="لینک سایت تبلیغ ۱" dir="ltr">
-      <input id="s1a1-icon" placeholder="آدرس آیکون تبلیغ ۱ (خالی یعنی بدون آیکون)" dir="ltr">
+      <input id="s1a1-icon" placeholder="آدرس آیکون تبلیغ ۱ (خالی یعنی بدون آیکون)" dir="ltr" oninput="showAdIconPreview(1)">
+      <span style="display:flex;gap:6px;align-items:center;">
+        <input type="file" id="s1a1-icon-file" accept="image/png,image/jpeg,image/webp">
+        <button type="button" onclick="uploadAdIcon(1)">آپلود آیکون</button>
+        <img id="s1a1-icon-preview" alt="" style="width:44px;height:44px;border-radius:10px;object-fit:cover;display:none;">
+      </span>
       <label><input type="checkbox" id="s1a2-en"> تبلیغ ۲ فعال باشد</label>
       <input id="s1a2-title" placeholder="عنوان تبلیغ ۲">
       <textarea id="s1a2-body" rows="2" placeholder="متن تبلیغ ۲"></textarea>
       <input id="s1a2-bazaar" placeholder="لینک بازار تبلیغ ۲" dir="ltr">
       <input id="s1a2-site" placeholder="لینک سایت تبلیغ ۲" dir="ltr">
-      <input id="s1a2-icon" placeholder="آدرس آیکون تبلیغ ۲ (خالی یعنی بدون آیکون)" dir="ltr">
+      <input id="s1a2-icon" placeholder="آدرس آیکون تبلیغ ۲ (خالی یعنی بدون آیکون)" dir="ltr" oninput="showAdIconPreview(2)">
+      <span style="display:flex;gap:6px;align-items:center;">
+        <input type="file" id="s1a2-icon-file" accept="image/png,image/jpeg,image/webp">
+        <button type="button" onclick="uploadAdIcon(2)">آپلود آیکون</button>
+        <img id="s1a2-icon-preview" alt="" style="width:44px;height:44px;border-radius:10px;object-fit:cover;display:none;">
+      </span>
       <h4 style="margin:0;">بنر دوم — ادیوری (تبلیغات شخص ثالث)</h4>
       <label><input type="checkbox" id="s2-en"> اسلات ادیوری فعال باشد</label>
       <input id="s2-appid" placeholder="شناسه‌ی اپ ادیوری (app_id)" dir="ltr">
@@ -1006,6 +1016,17 @@ async function savePublicSettings(e){ e.preventDefault(); try {
   }
   setMsg('متن‌ها و لینک‌های عمومی ذخیره شد.', true); loadSettings();
 } catch(err){ setMsg(err.message); } }
+function showAdIconPreview(n){ const u = $('s1a' + n + '-icon').value.trim(); const im = $('s1a' + n + '-icon-preview'); if(u){ im.src = u; im.style.display = ''; } else { im.src = ''; im.style.display = 'none'; } }
+async function uploadAdIcon(n){ try {
+  const file = $('s1a' + n + '-icon-file').files[0];
+  if(!file){ setMsg('اول یک فایل آیکون انتخاب کن.'); return; }
+  const fd = new FormData(); fd.append('ad', String(n)); fd.append('file', file);
+  const r = await fetch('/api/v1/admin/ad-icon', { method: 'POST', headers: {'X-Admin-Token': token()}, body: fd });
+  const j = await r.json().catch(() => ({}));
+  if(!r.ok) throw new Error(j.error || ('خطا ' + r.status));
+  $('s1a' + n + '-icon').value = j.url; showAdIconPreview(n);
+  setMsg('آیکون تبلیغ ' + n + ' آپلود شد.', true);
+} catch(err){ setMsg(err.message); } }
 async function saveAdSlots(e){ e.preventDefault(); try {
   await api('/admin/settings', 'PATCH', {key: 'slot1_ad1_enabled', value: $('s1a1-en').checked ? '1' : '0'});
   await api('/admin/settings', 'PATCH', {key: 'slot1_ad1_title', value: $('s1a1-title').value.trim()});
@@ -1035,11 +1056,11 @@ async function loadPublicSettings(){ try { const ss = await api('/admin/settings
   $('s1a1-body').value = m.slot1_ad1_body ?? 'عکس دلخواهت رو بساز یا عکست رو با سلیقه‌ی خودت تغییر بده';
   $('s1a1-bazaar').value = m.slot1_ad1_bazaar_url ?? 'bazaar://details?id=ir.inourai.app';
   $('s1a1-site').value = m.slot1_ad1_site_url ?? 'https://inourai.ir';
-  $('s1a1-icon').value = m.slot1_ad1_icon_url || '';
+  $('s1a1-icon').value = m.slot1_ad1_icon_url || ''; showAdIconPreview(1);
   $('s1a2-en').checked = m.slot1_ad2_enabled === '1';
   $('s1a2-title').value = m.slot1_ad2_title || ''; $('s1a2-body').value = m.slot1_ad2_body || '';
   $('s1a2-bazaar').value = m.slot1_ad2_bazaar_url || ''; $('s1a2-site').value = m.slot1_ad2_site_url || '';
-  $('s1a2-icon').value = m.slot1_ad2_icon_url || '';
+  $('s1a2-icon').value = m.slot1_ad2_icon_url || ''; showAdIconPreview(2);
   $('s2-en').checked = m.slot2_enabled === '1';
   $('s2-appid').value = m.slot2_adivery_app_id ?? 'ba6b5953-8bbf-46a9-bd80-3e118d14cff5';
   $('s2-place').value = m.slot2_adivery_placement_id ?? 'd7a4eb79-dba7-49ee-ab5f-3225d5aab44b';
