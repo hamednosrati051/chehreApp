@@ -117,6 +117,42 @@ def _secondary_gift_model(gen):
     return m
 
 
+def _secondary_paid_model(gen):
+    """مدل پولی دوم (fallback) برای نسل‌های پولی (v19، item 7 — آینه‌ی
+    _secondary_gift_model): فقط وقتی نسل پولی است (در دفتر سکه سطر
+    spend دارد) و تنظیم main_image_model_id_2 به یک مدل ویرایش تصویر
+    فعالِ متفاوت از مدل فعلی اشاره می‌کند. نسل‌های هدیه اینجا
+    نمی‌آیند (fallback خودشان را دارند) و نسل پولی هرگز به مدل
+    رایگان نمی‌رود."""
+    from .models import AppCoinLedger, AppModel, AppSetting
+
+    if gen.kind != "image":
+        return None
+    spent = (
+        AppCoinLedger.query.filter_by(
+            user_id=gen.user_id,
+            ref_type="generation",
+            ref_id=gen.id,
+            reason="spend",
+        ).first()
+    )
+    if spent is None:
+        return None
+    row = AppSetting.query.get("main_image_model_id_2")
+    if row is None:
+        return None
+    try:
+        mid = int(str(row.value).strip())
+    except (TypeError, ValueError):
+        return None
+    if mid == gen.model_id:
+        return None
+    m = AppModel.query.get(mid)
+    if not m or m.kind != "image" or m.capability != "edit_image" or not m.is_active:
+        return None
+    return m
+
+
 def _swept_by_cleaner(gen):
     """وضعیتِ تازه‌ی ردیف را با یک اتصالِ تازه از دیتابیس بخوان — نه از
     سشنِ ورکر. سشنِ ورکر از اولِ کار (خواندن world/model پیش از تماس با
@@ -195,8 +231,10 @@ def process_image_job(generation_id):
                     out = image_svc.edit_image(model, local, world.hidden_prompt)
                 except Exception:
                     # هدیه: اگر مدل رایگان اول خطا داد، مدل رایگان دوم را
-                    # امتحان کن؛ اگر آن هم نشد، نسل ناموفق می‌شود (مثل قبل).
-                    fallback = _secondary_gift_model(gen)
+                    # امتحان کن؛ پولی: اگر مدل اصلی خطا داد، مدل پولی دوم
+                    # را امتحان کن (v19)؛ اگر آن هم نشد، نسل ناموفق
+                    # می‌شود (مثل قبل) و رزرو برمی‌گردد.
+                    fallback = _secondary_gift_model(gen) or _secondary_paid_model(gen)
                     if fallback is None:
                         raise
                     gen.model_id = fallback.id

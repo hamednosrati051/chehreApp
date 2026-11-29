@@ -1390,7 +1390,27 @@ def public_gallery():
 # ---------------- world detail ----------------
 
 
-PUBLIC_SETTINGS = ("about_us", "support_info", "bug_report_info", "bazaar_url", "myket_url", "rules_privacy", "entry_gift_enabled", "promo_modal_title", "promo_modal_body", "promo_modal_show_number", "promo_modal_enabled", "myket_bazaar_login_disabled", "myket_sms_login_disabled")
+PUBLIC_SETTINGS = ("about_us", "support_info", "bug_report_info", "bazaar_url", "myket_url", "rules_privacy", "entry_gift_enabled", "promo_modal_title", "promo_modal_body", "promo_modal_show_number", "promo_modal_enabled", "myket_bazaar_login_disabled", "myket_sms_login_disabled", "slot1_ad1_enabled", "slot1_ad1_title", "slot1_ad1_body", "slot1_ad1_bazaar_url", "slot1_ad1_site_url", "slot1_ad2_enabled", "slot1_ad2_title", "slot1_ad2_body", "slot1_ad2_bazaar_url", "slot1_ad2_site_url", "slot2_enabled", "slot2_adivery_app_id", "slot2_adivery_placement_id")
+
+# پیش‌فرض‌های اسلات‌های تبلیغاتی خانه (v19، item 6): وقتی ادمین هنوز
+# چیزی ذخیره نکرده، اپ همین‌ها را می‌بیند — تبلیغ اول نورا روشن است،
+# تبلیغ دوم و اسلات ادیوری خاموش‌اند (شناسه‌های ادیوری از قبل پر شده‌اند
+# تا تنظیم آماده باشد).
+AD_SLOT_DEFAULTS = {
+    "slot1_ad1_enabled": "1",
+    "slot1_ad1_title": "اپ نورا",
+    "slot1_ad1_body": "عکس دلخواهت رو بساز یا عکست رو با سلیقه‌ی خودت تغییر بده",
+    "slot1_ad1_bazaar_url": "bazaar://details?id=ir.inourai.app",
+    "slot1_ad1_site_url": "https://inourai.ir",
+    "slot1_ad2_enabled": "0",
+    "slot1_ad2_title": "",
+    "slot1_ad2_body": "",
+    "slot1_ad2_bazaar_url": "",
+    "slot1_ad2_site_url": "",
+    "slot2_enabled": "0",
+    "slot2_adivery_app_id": "ba6b5953-8bbf-46a9-bd80-3e118d14cff5",
+    "slot2_adivery_placement_id": "d7a4eb79-dba7-49ee-ab5f-3225d5aab44b",
+}
 
 
 @content_bp.get("/app-config")
@@ -1423,7 +1443,9 @@ def public_app_settings():
     فقط کلیدهای سفید؛ هیچ رازی از app_settings بیرون نمی‌آید."""
     rows = AppSetting.query.filter(AppSetting.key.in_(PUBLIC_SETTINGS)).all()
     out = {r.key: r.value for r in rows}
-    return jsonify({k: out.get(k, "") for k in PUBLIC_SETTINGS})
+    return jsonify(
+        {k: out.get(k, AD_SLOT_DEFAULTS.get(k, "")) for k in PUBLIC_SETTINGS}
+    )
 
 
 @content_bp.get("/worlds/<int:world_id>")
@@ -3613,6 +3635,7 @@ def admin_update_settings():
         "main_image_model_id",
         "gift_image_model_id",
         "gift_image_model_id_2",
+        "main_image_model_id_2",
     ):
         # نقش‌های مدل فقط id یک مدل ویرایش تصویر فعال را می‌پذیرند؛
         # مقدار خالی یعنی پاک‌کردن نقش (برگشت به رفتار پیش‌فرض).
@@ -3635,6 +3658,20 @@ def admin_update_settings():
             or not m.is_active
         ):
             return jsonify({"error": "model not found or not active"}), 400
+        if body["key"] == "main_image_model_id_2":
+            # مدل پولی دوم (v19) باید از مدل اصلی متفاوت باشد؛ وگرنه
+            # تلاش مجدد همان مدلِ خطاداده است. (ورکر هم موقع اجرا
+            # همین را چک می‌کند — اگر مدل اصلی بعداً عوض شد.)
+            main_row = AppSetting.query.get("main_image_model_id")
+            if main_row is not None:
+                try:
+                    main_mid = int(str(main_row.value).strip())
+                except (TypeError, ValueError):
+                    main_mid = None
+                if main_mid == mid:
+                    return jsonify(
+                        {"error": "fallback model must differ from main model"}
+                    ), 400
         body["value"] = str(mid)
     if body["key"] in ("min_app_version_code", "min_app_version_code_myket"):
         # حداقل نسخه‌ی اپ برای پاپ‌آپ به‌روزرسانی (نسخه‌ی ۱۳؛ مایکت جدا
@@ -3973,6 +4010,9 @@ def _purchase_admin(r, mobile, pack_name, pack_coins):
         # v17 زیبال: درگاه + trackId (ردیف زیبال توکن بازار ندارد).
         "gateway": getattr(r, "gateway", "bazaar"),
         "zibal_track_id": getattr(r, "zibal_track_id", None),
+        # v19: پی‌لود توسعه‌دهنده‌ی خرید (بازار/مایکت)؛ NULL یعنی اپِ
+        # قدیمی چیزی نفرستاده است.
+        "developer_payload": getattr(r, "developer_payload", None),
         "verified_at": r.verified_at.isoformat() if r.verified_at else None,
         "created_at": r.created_at.isoformat() if r.created_at else None,
     }

@@ -290,6 +290,11 @@ class AppPurchase(db.Model):
     verified_at = db.Column(db.DateTime)
     created_at = db.Column(db.DateTime, server_default=db.func.now(), nullable=False)
     deleted_at = db.Column(db.DateTime)
+    # v19: پی‌لود توسعه‌دهنده‌ی خرید بازار/مایکت (developerPayload از
+    # داده‌ی امضاشده‌ی خرید) — شناسه‌ی کاربر ما که اپ موقع خرید فرستاده
+    # ("user:1968" یا "1968")؛ وقتی ردیف pending گم شده، خریدار از
+    # همین‌جا پیداشدنی است. نسخه‌های قدیمی اپ چیزی نمی‌فرستند → NULL.
+    developer_payload = db.Column(db.String(255))
     # حذف منطقی (۲۰۲۶-۱۱-۲۲): به‌جای DELETE واقعی، انقضا و حذف گروهی
     # ادمین این ستون را پر می‌کنند تا ردیف بعداً از ادمین پیداشدنی
     # بماند. NULL یعنی حذف نشده؛ همه‌ی لیست‌ها فقط NULL را می‌بینند و

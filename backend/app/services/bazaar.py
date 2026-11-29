@@ -37,6 +37,33 @@ def _load_public_key():
     return load_der_public_key(base64.b64decode(raw), backend=default_backend())
 
 
+def _parse_developer_payload(purchase_data):
+    """developerPayload از JSON خرید (v19، item 1): رشته‌ی خام + شناسه‌ی
+    عددی کاربر ما (قالب "user:1968" یا "1968")، یا (None, None) وقتی
+    اپِ قدیمی چیزی نفرستاده یا قالب ناخواناست. داده امضاشده‌ی بازار
+    است، پس محتوایش قابل اعتماد است."""
+    if not purchase_data:
+        return None, None
+    try:
+        data = json.loads(purchase_data)
+    except ValueError:
+        return None, None
+    raw = data.get("developerPayload")
+    if raw is None:
+        raw = data.get("developer_payload")
+    if raw is None:
+        return None, None
+    raw = str(raw).strip()
+    if not raw:
+        return None, None
+    uid = raw[5:] if raw.startswith("user:") else raw
+    try:
+        uid = int(str(uid).strip())
+    except (TypeError, ValueError):
+        uid = None
+    return raw[:255], uid
+
+
 def verify_signature(purchase_data: str, signature_b64: str) -> bool:
     """امضای خرید بازار را با کلید RSA خود اپ بررسی می‌کند.
 
@@ -126,7 +153,11 @@ def verify_purchase(user, pack, purchase_token, purchase_data, signature,
         pack = AppCoinPack.query.get(existing.pack_id)
 
     # داده‌ی خرید (اگر داده شد) باید با SKU همین پک بخواند.
+    # v19: پی‌لود توسعه‌دهنده همین‌جا خوانده می‌شود (بعد از امضا
+    # معتبر می‌شود و روی ردیف ذخیره می‌شود).
+    payload_raw, payload_user_id = None, None
     if purchase_data:
+        payload_raw, payload_user_id = _parse_developer_payload(purchase_data)
         try:
             data = json.loads(purchase_data)
         except ValueError:
@@ -151,6 +182,16 @@ def verify_purchase(user, pack, purchase_token, purchase_data, signature,
     if not signature or not verify_signature(purchase_data or "", signature):
         raise ValueError("invalid bazaar signature")
 
+    # v19: اگر ردیف pending نیست و پی‌لود به کاربر دیگری اشاره می‌کند،
+    # خرید مال اوست نه کاربر فعلی — به حساب اشتباه شارژ نکن. وقتی
+    # ردیف pending هست، مالکیتش بالاتر چک شده است.
+    if (
+        existing is None
+        and payload_user_id is not None
+        and payload_user_id != user.id
+    ):
+        raise ValueError("developer payload user mismatch")
+
     # حذف منطقی (۲۰۲۶-۱۱-۲۲): امضا درست است — ردیف حذف‌شده برگردد.
     # پاک‌کردنِ deleted_at با commitِ تسویه در انتها ذخیره می‌شود.
     # این پاک‌کردن عمداً بعد از وریفای امضاست: اگر امضا نامعتبر بود،
@@ -168,6 +209,7 @@ def verify_purchase(user, pack, purchase_token, purchase_data, signature,
             bazaar_purchase_token=purchase_token,
             amount_irr=pack.price_toman * 10,
             status="pending",
+            developer_payload=payload_raw,
         )
         db.session.add(existing)
         try:
@@ -199,6 +241,10 @@ def verify_purchase(user, pack, purchase_token, purchase_data, signature,
     # نسخه‌ی ۱۶: ردیف pendingِ وصل‌شده اینجا توکنش را می‌گیرد.
     if not existing.bazaar_purchase_token:
         existing.bazaar_purchase_token = purchase_token
+    # v19: پی‌لود روی ردیف (تازه یا pendingِ وصل‌شده) ذخیره می‌شود؛
+    # وقتی pending گم شده، خریدار از همین‌جا پیداشدنی است.
+    if payload_raw:
+        existing.developer_payload = payload_raw
     coins_svc.credit_coins(
         user, pack.coins if pack else 0,
         reason="purchase", ref_type="purchase", ref_id=existing.id,
