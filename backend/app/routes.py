@@ -1390,7 +1390,7 @@ def public_gallery():
 # ---------------- world detail ----------------
 
 
-PUBLIC_SETTINGS = ("about_us", "support_info", "bug_report_info", "bazaar_url", "myket_url", "rules_privacy", "entry_gift_enabled", "promo_modal_title", "promo_modal_body", "promo_modal_show_number", "promo_modal_enabled", "myket_bazaar_login_disabled", "myket_sms_login_disabled", "slot1_ad1_enabled", "slot1_ad1_title", "slot1_ad1_body", "slot1_ad1_bazaar_url", "slot1_ad1_site_url", "slot1_ad1_icon_url", "slot1_ad2_enabled", "slot1_ad2_title", "slot1_ad2_body", "slot1_ad2_bazaar_url", "slot1_ad2_site_url", "slot1_ad2_icon_url", "slot2_enabled", "slot2_enabled_myket", "slot2_adivery_app_id", "slot2_adivery_placement_id")
+PUBLIC_SETTINGS = ("about_us", "support_info", "bug_report_info", "bazaar_url", "myket_url", "rules_privacy", "entry_gift_enabled", "promo_modal_title", "promo_modal_body", "promo_modal_show_number", "promo_modal_enabled", "myket_bazaar_login_disabled", "myket_sms_login_disabled", "slot1_ad1_enabled", "slot1_ad1_title", "slot1_ad1_body", "slot1_ad1_bazaar_url", "slot1_ad1_site_url", "slot1_ad1_icon_url", "slot1_ad1_enabled_myket", "slot1_ad2_enabled", "slot1_ad2_title", "slot1_ad2_body", "slot1_ad2_bazaar_url", "slot1_ad2_site_url", "slot1_ad2_icon_url", "slot1_ad2_enabled_myket", "slot2_enabled", "slot2_enabled_myket", "slot2_adivery_app_id", "slot2_adivery_placement_id")
 
 # پیش‌فرض‌های اسلات‌های تبلیغاتی خانه (v19، item 6): وقتی ادمین هنوز
 # چیزی ذخیره نکرده، اپ همین‌ها را می‌بیند — تبلیغ اول نورا روشن است،
@@ -1403,12 +1403,14 @@ AD_SLOT_DEFAULTS = {
     "slot1_ad1_bazaar_url": "bazaar://details?id=ir.inourai.app",
     "slot1_ad1_site_url": "https://inourai.ir",
     "slot1_ad1_icon_url": "",
+    "slot1_ad1_enabled_myket": "0",
     "slot1_ad2_enabled": "0",
     "slot1_ad2_title": "",
     "slot1_ad2_body": "",
     "slot1_ad2_bazaar_url": "",
     "slot1_ad2_site_url": "",
     "slot1_ad2_icon_url": "",
+    "slot1_ad2_enabled_myket": "0",
     "slot2_enabled": "0",
     "slot2_enabled_myket": "0",
     "slot2_adivery_app_id": "ba6b5953-8bbf-46a9-bd80-3e118d14cff5",

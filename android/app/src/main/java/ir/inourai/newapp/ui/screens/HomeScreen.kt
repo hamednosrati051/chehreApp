@@ -201,8 +201,11 @@ fun HomeScreen(onWorld: (Long) -> Unit) {
                 iconUrl = iconUrl ?: "",
             )
         }
+        // v19 (6): فعال‌سازی بنر ۱ و ۲ در مایکت جدا از بازار است —
+        // فلِیور مایکت تاُگل‌های slot1_ad*_enabled_myket (پیش‌فرض
+        // خاموش) و فلِیور بازار تاُگل‌های slot1_ad*_enabled را می‌خواند.
         addSlot1Ad(
-            settings?.slot1_ad1_enabled,
+            if (StoreConfig.STORE_ID == "myket") settings?.slot1_ad1_enabled_myket else settings?.slot1_ad1_enabled,
             settings?.slot1_ad1_title,
             settings?.slot1_ad1_body,
             settings?.slot1_ad1_bazaar_url,
@@ -210,7 +213,7 @@ fun HomeScreen(onWorld: (Long) -> Unit) {
             settings?.slot1_ad1_icon_url,
         )
         addSlot1Ad(
-            settings?.slot1_ad2_enabled,
+            if (StoreConfig.STORE_ID == "myket") settings?.slot1_ad2_enabled_myket else settings?.slot1_ad2_enabled,
             settings?.slot1_ad2_title,
             settings?.slot1_ad2_body,
             settings?.slot1_ad2_bazaar_url,
