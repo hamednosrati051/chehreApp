@@ -414,6 +414,7 @@
       <span style="display:flex;gap:6px;align-items:center;">
         <input type="file" id="s1a1-icon-file" accept="image/png,image/jpeg,image/webp">
         <button type="button" onclick="uploadAdIcon(1)">آپلود آیکون</button>
+        <button type="button" onclick="deleteAdIcon(1)">حذف آیکون</button>
         <img id="s1a1-icon-preview" alt="" style="width:44px;height:44px;border-radius:10px;object-fit:cover;display:none;">
       </span>
       <label><input type="checkbox" id="s1a2-en"> تبلیغ ۲ فعال باشد</label>
@@ -425,10 +426,12 @@
       <span style="display:flex;gap:6px;align-items:center;">
         <input type="file" id="s1a2-icon-file" accept="image/png,image/jpeg,image/webp">
         <button type="button" onclick="uploadAdIcon(2)">آپلود آیکون</button>
+        <button type="button" onclick="deleteAdIcon(2)">حذف آیکون</button>
         <img id="s1a2-icon-preview" alt="" style="width:44px;height:44px;border-radius:10px;object-fit:cover;display:none;">
       </span>
       <h4 style="margin:0;">بنر دوم — ادیوری (تبلیغات شخص ثالث)</h4>
-      <label><input type="checkbox" id="s2-en"> اسلات ادیوری فعال باشد</label>
+      <label><input type="checkbox" id="s2-en"> اسلات ادیوری فعال باشد (بازار)</label>
+      <label><input type="checkbox" id="s2-en-myket"> اسلات ادیوری برای مایکت فعال باشد</label>
       <input id="s2-appid" placeholder="شناسه‌ی اپ ادیوری (app_id)" dir="ltr">
       <input id="s2-place" placeholder="شناسه‌ی جایگاه ادیوری (placement_id)" dir="ltr">
       <button>ذخیره اسلات‌های تبلیغاتی</button>
@@ -1027,6 +1030,13 @@ async function uploadAdIcon(n){ try {
   $('s1a' + n + '-icon').value = j.url; showAdIconPreview(n);
   setMsg('آیکون تبلیغ ' + n + ' آپلود شد.', true);
 } catch(err){ setMsg(err.message); } }
+async function deleteAdIcon(n){ if(!confirm('آیکون تبلیغ ' + n + ' حذف شود؟')) return; try {
+  const r = await fetch('/api/v1/admin/ad-icon?ad=' + n, { method: 'DELETE', headers: {'X-Admin-Token': token()} });
+  const j = await r.json().catch(() => ({}));
+  if(!r.ok) throw new Error(j.error || ('خطا ' + r.status));
+  $('s1a' + n + '-icon').value = ''; showAdIconPreview(n);
+  setMsg(j.deleted ? ('آیکون تبلیغ ' + n + ' حذف شد.') : ('آیکونی برای تبلیغ ' + n + ' نبود.'), true);
+} catch(err){ setMsg(err.message); } }
 async function saveAdSlots(e){ e.preventDefault(); try {
   await api('/admin/settings', 'PATCH', {key: 'slot1_ad1_enabled', value: $('s1a1-en').checked ? '1' : '0'});
   await api('/admin/settings', 'PATCH', {key: 'slot1_ad1_title', value: $('s1a1-title').value.trim()});
@@ -1041,6 +1051,7 @@ async function saveAdSlots(e){ e.preventDefault(); try {
   await api('/admin/settings', 'PATCH', {key: 'slot1_ad2_site_url', value: $('s1a2-site').value.trim()});
   await api('/admin/settings', 'PATCH', {key: 'slot1_ad2_icon_url', value: $('s1a2-icon').value.trim()});
   await api('/admin/settings', 'PATCH', {key: 'slot2_enabled', value: $('s2-en').checked ? '1' : '0'});
+  await api('/admin/settings', 'PATCH', {key: 'slot2_enabled_myket', value: $('s2-en-myket').checked ? '1' : '0'});
   await api('/admin/settings', 'PATCH', {key: 'slot2_adivery_app_id', value: $('s2-appid').value.trim()});
   await api('/admin/settings', 'PATCH', {key: 'slot2_adivery_placement_id', value: $('s2-place').value.trim()});
   setMsg('اسلات‌های تبلیغاتی ذخیره شد.', true); loadSettings();
@@ -1062,6 +1073,7 @@ async function loadPublicSettings(){ try { const ss = await api('/admin/settings
   $('s1a2-bazaar').value = m.slot1_ad2_bazaar_url || ''; $('s1a2-site').value = m.slot1_ad2_site_url || '';
   $('s1a2-icon').value = m.slot1_ad2_icon_url || ''; showAdIconPreview(2);
   $('s2-en').checked = m.slot2_enabled === '1';
+  $('s2-en-myket').checked = m.slot2_enabled_myket === '1';
   $('s2-appid').value = m.slot2_adivery_app_id ?? 'ba6b5953-8bbf-46a9-bd80-3e118d14cff5';
   $('s2-place').value = m.slot2_adivery_placement_id ?? 'd7a4eb79-dba7-49ee-ab5f-3225d5aab44b';
 } catch(_){} }

@@ -134,11 +134,15 @@ fun HomeScreen(onWorld: (Long) -> Unit) {
     // می‌شوند؛ خالی یعنی اسلات رندر نمی‌شود (بدون placeholder).
     var slot1Ads by remember { mutableStateOf<List<Slot1Ad>>(emptyList()) }
     var slot2On by remember { mutableStateOf(false) }
+    var slot2OnMyket by remember { mutableStateOf(false) }
     var slot2AppId by remember { mutableStateOf("") }
     var slot2PlacementId by remember { mutableStateOf("") }
-    // اسلات ۲ فقط در فلِیور بازار و وقتی روشن است و هر دو شناسه هست.
-    val slot2Visible = StoreConfig.STORE_ID == "bazaar" &&
-        slot2On && slot2AppId.isNotBlank() && slot2PlacementId.isNotBlank()
+    // اسلات ۲: در فلِیور بازار با تاُگل slot2_enabled، در فلِیور مایکت
+    // با تاُگل جداگانه‌ی slot2_enabled_myket (پیش‌فرض خاموش)؛ هر دو
+    // نیازمند هر دو شناسه‌ی ادیوری‌اند.
+    val slot2OnForStore = if (StoreConfig.STORE_ID == "myket") slot2OnMyket else slot2On
+    val slot2Visible = slot2OnForStore &&
+        slot2AppId.isNotBlank() && slot2PlacementId.isNotBlank()
     LaunchedEffect(Unit) {
         val settings = try {
             Api.service.publicSettings()
@@ -215,6 +219,7 @@ fun HomeScreen(onWorld: (Long) -> Unit) {
         )
         slot1Ads = ads
         slot2On = settingOn(settings?.slot2_enabled)
+        slot2OnMyket = settingOn(settings?.slot2_enabled_myket)
         slot2AppId = settings?.slot2_adivery_app_id ?: ""
         slot2PlacementId = settings?.slot2_adivery_placement_id ?: ""
     }
@@ -690,8 +695,9 @@ fun HomeScreen(onWorld: (Long) -> Unit) {
 }
 
 /** v19 (6): اسلات ۱ — دو تبلیغ روشن → کاروسل سوایپی (یک تبلیغ در هر
- *  صفحه، نقطه‌ها، بدون پخش خودکار)؛ یک تبلیغ → بنر ثابت؛ هیچ‌کدام →
- *  هیچ‌چیز. در فلِیور مایکت فقط دکمه‌ی «سایت» هست (بدون دکمه‌ی بازار). */
+ *  صفحه، نقطه‌ها، پخش خودکار هر ۱۰ ثانیه — سوایپ دستی تایمر را از اول
+ *  شروع می‌کند)؛ یک تبلیغ → بنر ثابت؛ هیچ‌کدام → هیچ‌چیز. در فلِیور
+ *  مایکت فقط دکمه‌ی «سایت» هست (بدون دکمه‌ی بازار). */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun Slot1Ads(ads: List<Slot1Ad>, isMyket: Boolean) {
@@ -701,6 +707,13 @@ private fun Slot1Ads(ads: List<Slot1Ad>, isMyket: Boolean) {
         return
     }
     val pagerState = rememberPagerState { ads.size }
+    // v19 fix: پخش خودکار هر ۱۰ ثانیه، چرخه‌ای. اثر روی صفحه‌ی جاری
+    // کلید خورده تا سوایپ دستی (یا همان جابه‌جایی خودکار) تایمر را
+    // از اول شروع کند.
+    LaunchedEffect(pagerState.currentPage) {
+        kotlinx.coroutines.delay(10_000)
+        pagerState.animateScrollToPage((pagerState.currentPage + 1) % ads.size)
+    }
     Column {
         HorizontalPager(
             state = pagerState,

@@ -1390,7 +1390,7 @@ def public_gallery():
 # ---------------- world detail ----------------
 
 
-PUBLIC_SETTINGS = ("about_us", "support_info", "bug_report_info", "bazaar_url", "myket_url", "rules_privacy", "entry_gift_enabled", "promo_modal_title", "promo_modal_body", "promo_modal_show_number", "promo_modal_enabled", "myket_bazaar_login_disabled", "myket_sms_login_disabled", "slot1_ad1_enabled", "slot1_ad1_title", "slot1_ad1_body", "slot1_ad1_bazaar_url", "slot1_ad1_site_url", "slot1_ad1_icon_url", "slot1_ad2_enabled", "slot1_ad2_title", "slot1_ad2_body", "slot1_ad2_bazaar_url", "slot1_ad2_site_url", "slot1_ad2_icon_url", "slot2_enabled", "slot2_adivery_app_id", "slot2_adivery_placement_id")
+PUBLIC_SETTINGS = ("about_us", "support_info", "bug_report_info", "bazaar_url", "myket_url", "rules_privacy", "entry_gift_enabled", "promo_modal_title", "promo_modal_body", "promo_modal_show_number", "promo_modal_enabled", "myket_bazaar_login_disabled", "myket_sms_login_disabled", "slot1_ad1_enabled", "slot1_ad1_title", "slot1_ad1_body", "slot1_ad1_bazaar_url", "slot1_ad1_site_url", "slot1_ad1_icon_url", "slot1_ad2_enabled", "slot1_ad2_title", "slot1_ad2_body", "slot1_ad2_bazaar_url", "slot1_ad2_site_url", "slot1_ad2_icon_url", "slot2_enabled", "slot2_enabled_myket", "slot2_adivery_app_id", "slot2_adivery_placement_id")
 
 # پیش‌فرض‌های اسلات‌های تبلیغاتی خانه (v19، item 6): وقتی ادمین هنوز
 # چیزی ذخیره نکرده، اپ همین‌ها را می‌بیند — تبلیغ اول نورا روشن است،
@@ -1410,6 +1410,7 @@ AD_SLOT_DEFAULTS = {
     "slot1_ad2_site_url": "",
     "slot1_ad2_icon_url": "",
     "slot2_enabled": "0",
+    "slot2_enabled_myket": "0",
     "slot2_adivery_app_id": "ba6b5953-8bbf-46a9-bd80-3e118d14cff5",
     "slot2_adivery_placement_id": "d7a4eb79-dba7-49ee-ab5f-3225d5aab44b",
 }
@@ -4674,6 +4675,44 @@ def admin_upload_ad_icon():
         db.session.add(row)
     db.session.commit()
     return jsonify({"url": url})
+
+
+@admin_bp.delete("/admin/ad-icon")
+def admin_delete_ad_icon():
+    """آیکون تبلیغ ۱ یا ۲ بنر اول را حذف می‌کند: فایل از ad-icons/
+    (هر پسوندی) + کلید تنظیمات خالی می‌شود تا اپ آیکون را نشان
+    ندهد. نبودن آیکون هم ۲۰۰ برمی‌گرداند (idempotent) — فقط داخل
+    ad-icons/ دست می‌خورد، هرگز static/uploads."""
+    token = current_app.config.get("ADMIN_TOKEN") or ""
+    if not token:
+        return jsonify({"error": "admin not configured"}), 503
+    tok = request.headers.get("X-Admin-Token", "")
+    if not (tok and _admin_jwt_ok(tok)) and tok != token:
+        return jsonify({"error": "unauthorized"}), 401
+    ad = (request.args.get("ad") or "").strip()
+    if ad not in ("1", "2"):
+        return jsonify({"error": "ad must be 1 or 2"}), 400
+    deleted = False
+    dest_dir = os.path.join(current_app.static_folder, "ad-icons")
+    if os.path.isdir(dest_dir):
+        for old in os.listdir(dest_dir):
+            if old.startswith(f"slot1-ad{ad}-icon."):
+                try:
+                    os.remove(os.path.join(dest_dir, old))
+                    deleted = True
+                except OSError:
+                    pass
+    key = f"slot1_ad{ad}_icon_url"
+    row = AppSetting.query.get(key)
+    if row is not None and (row.value or "") != "":
+        deleted = True
+    if row:
+        row.value = ""
+    else:
+        row = AppSetting(key=key, value="")
+        db.session.add(row)
+    db.session.commit()
+    return jsonify({"deleted": deleted})
 
 
 # ---------------- admin: announcements + push notifications ----------------

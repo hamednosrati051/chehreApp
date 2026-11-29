@@ -18,6 +18,9 @@
 - (e) بدون توکن ادمین → 401.
 - (f) آپلود دوباره با پسوند دیگر: فایل قدیمی همان تبلیغ پاک
   می‌شود و URL به‌روز می‌شود.
+- (g) حذف آیکون (DELETE): آپلود-بعد-حذف → فایل نیست + تنظیم خالی
+  + /app/settings خالی؛ حذف دوباره → 200 با deleted=false؛
+  تبلیغ نامعتبر → 400؛ بدون توکن → 401.
 """
 
 import base64
@@ -83,6 +86,11 @@ def _post(client, ad=None, data=None, content_type=None, headers=ADMIN_H):
 
 def _file(data, filename, ctype):
     return (io.BytesIO(data), filename, ctype)
+
+
+def _delete(client, ad=None, headers=ADMIN_H):
+    q = "?ad=" + ad if ad is not None else ""
+    return client.delete("/api/v1/admin/ad-icon" + q, headers=headers)
 
 
 def main():
@@ -195,6 +203,59 @@ def main():
             check("ad1 re-upload: ad2 file untouched",
                   os.path.isfile(os.path.join(
                       tmp_static, "ad-icons", "slot1-ad2-icon.jpeg")))
+
+            # --- (g) حذف آیکون ---
+            # تبلیغ ۱ الان jpg دارد (از بخش f).
+            r = _delete(client, ad="1")
+            j = r.get_json() or {}
+            check("delete ad1: 200 + deleted true",
+                  r.status_code == 200 and j.get("deleted") is True,
+                  f"got {r.status_code} {j}")
+            check("delete ad1: file gone",
+                  not os.path.exists(os.path.join(
+                      tmp_static, "ad-icons", "slot1-ad1-icon.jpg")))
+            row = AppSetting.query.get("slot1_ad1_icon_url")
+            check("delete ad1: setting cleared",
+                  row is not None and row.value == "",
+                  f"got {row.value if row else None}")
+            r = client.get("/api/v1/app/settings")
+            j = r.get_json() or {}
+            check("delete ad1: /app/settings empty",
+                  j.get("slot1_ad1_icon_url") == "",
+                  f"got {j.get('slot1_ad1_icon_url')}")
+            # حذف دوباره: نبودن آیکون هم ۲۰۰ است.
+            r = _delete(client, ad="1")
+            j = r.get_json() or {}
+            check("delete ad1 again: 200 + deleted false",
+                  r.status_code == 200 and j.get("deleted") is False,
+                  f"got {r.status_code} {j}")
+            # تبلیغ ۲ هم حذف می‌شود.
+            r = _delete(client, ad="2")
+            j = r.get_json() or {}
+            check("delete ad2: 200 + deleted true",
+                  r.status_code == 200 and j.get("deleted") is True,
+                  f"got {r.status_code} {j}")
+            check("delete ad2: file gone",
+                  not os.path.exists(os.path.join(
+                      tmp_static, "ad-icons", "slot1-ad2-icon.jpeg")))
+            row = AppSetting.query.get("slot1_ad2_icon_url")
+            check("delete ad2: setting cleared",
+                  row is not None and row.value == "",
+                  f"got {row.value if row else None}")
+            # ورودی‌های نامعتبر / بدون توکن.
+            r = _delete(client, ad="3")
+            check("delete bad ad=3: 400", r.status_code == 400,
+                  f"got {r.status_code}")
+            r = _delete(client)
+            check("delete missing ad: 400", r.status_code == 400,
+                  f"got {r.status_code}")
+            r = _delete(client, ad="1", headers={})
+            check("delete no token: 401", r.status_code == 401,
+                  f"got {r.status_code}")
+            r = _delete(client, ad="1",
+                        headers={"X-Admin-Token": "wrong"})
+            check("delete wrong token: 401", r.status_code == 401,
+                  f"got {r.status_code}")
 
         print(f"\n{PASSED} passed, {FAILED} failed")
         return 1 if FAILED else 0

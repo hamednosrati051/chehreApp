@@ -11,12 +11,14 @@
 - (a) پیش‌فرض‌ها در GET /app/settings: تبلیغ ۱ نورا روشن با
   عنوان/متن/لینک‌هایش؛ تبلیغ ۲ خاموش و خالی؛ اسلات ادیوری خاموش
   ولی شناسه‌هایش از قبل پر شده‌اند. آیکون هر دو تبلیغ پیش‌فرض خالی است.
-- (b) PATCH ادمین هر ۱۵ کلید را عوض می‌کند و /app/settings همان
+- (b) PATCH ادمین هر ۱۶ کلید را عوض می‌کند و /app/settings همان
   را برمی‌گرداند (پیش‌فرض دیگر برنمی‌گردد).
 - (c) تنظیمات مودال بلک‌فرایدی دست‌نخورده‌اند (promo_modal_* هنوز
   در /app/settings هستند و مقدارشان عوض نشده).
 - (d) صفحه‌ی ادمین فیلدهای اسلات و مدل پولی دوم را دارد
-  (idهای s1a1-*, s1a2-*, s2-* و m-main2).
+  (idهای s1a1-*, s1a2-*, s2-* و m-main2) — شامل تاُگل جداگانه‌ی
+  مایکت برای اسلات ادیوری (s2-en-myket).
+- (e) تاُگل مایکت اسلات ادیوری پیش‌فرض خاموش است («0»).
 """
 
 import os
@@ -62,7 +64,8 @@ AD_KEYS = (
     "slot1_ad1_bazaar_url", "slot1_ad1_site_url", "slot1_ad1_icon_url",
     "slot1_ad2_enabled", "slot1_ad2_title", "slot1_ad2_body",
     "slot1_ad2_bazaar_url", "slot1_ad2_site_url", "slot1_ad2_icon_url",
-    "slot2_enabled", "slot2_adivery_app_id", "slot2_adivery_placement_id",
+    "slot2_enabled", "slot2_enabled_myket",
+    "slot2_adivery_app_id", "slot2_adivery_placement_id",
 )
 
 
@@ -75,7 +78,7 @@ def main():
         # --- (a) پیش‌فرض‌ها ---
         r = client.get("/api/v1/app/settings")
         j = r.get_json() or {}
-        check("defaults: all 15 ad keys present",
+        check("defaults: all 16 ad keys present",
               all(k in j for k in AD_KEYS), f"got {sorted(j.keys())}")
         check("defaults: ad1 on with Noora copy + links",
               j.get("slot1_ad1_enabled") == "1"
@@ -103,6 +106,8 @@ def main():
               and j.get("slot2_adivery_placement_id")
               == "d7a4eb79-dba7-49ee-ab5f-3225d5aab44b",
               f"got {j}")
+        check("defaults: slot2 myket off",
+              j.get("slot2_enabled_myket") == "0", f"got {j}")
 
         # --- (b) PATCH ادمین + خواندن دوباره ---
         _admin(client, "/admin/settings", "PATCH",
@@ -127,6 +132,8 @@ def main():
         _admin(client, "/admin/settings", "PATCH",
                {"key": "slot2_enabled", "value": "1"})
         _admin(client, "/admin/settings", "PATCH",
+               {"key": "slot2_enabled_myket", "value": "1"})
+        _admin(client, "/admin/settings", "PATCH",
                {"key": "slot2_adivery_app_id", "value": "app-id-x"})
         _admin(client, "/admin/settings", "PATCH",
                {"key": "slot2_adivery_placement_id",
@@ -146,6 +153,7 @@ def main():
               and j.get("slot1_ad2_icon_url")
               == "https://example.ir/icon2.png"
               and j.get("slot2_enabled") == "1"
+              and j.get("slot2_enabled_myket") == "1"
               and j.get("slot2_adivery_app_id") == "app-id-x"
               and j.get("slot2_adivery_placement_id") == "placement-id-y",
               f"got {j}")
@@ -174,7 +182,8 @@ def main():
         for fid in ("s1a1-en", "s1a1-title", "s1a1-body", "s1a1-bazaar",
                     "s1a1-site", "s1a1-icon", "s1a2-en", "s1a2-title",
                     "s1a2-body", "s1a2-bazaar", "s1a2-site", "s1a2-icon",
-                    "s2-en", "s2-appid", "s2-place", "m-main2"):
+                    "s2-en", "s2-en-myket", "s2-appid", "s2-place",
+                    "m-main2"):
             check(f"admin html: has #{fid}", f'id="{fid}"' in html)
         check("admin html: saveAdSlots wired",
               "saveAdSlots(event)" in html)

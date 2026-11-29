@@ -275,6 +275,7 @@ data class PublicSettings(
     val slot1_ad2_site_url: String? = null,
     val slot1_ad2_icon_url: String? = null,
     val slot2_enabled: String? = null,
+    val slot2_enabled_myket: String? = null,
     val slot2_adivery_app_id: String? = null,
     val slot2_adivery_placement_id: String? = null,
 )
