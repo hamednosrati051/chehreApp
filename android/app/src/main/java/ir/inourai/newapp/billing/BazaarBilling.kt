@@ -765,7 +765,7 @@ class PoolakeyStoreBilling(
     override suspend fun purchaseProduct(
         context: Context,
         sku: String,
-        onFlowBegan: (() -> Unit)? = null,
+        onFlowBegan: (() -> Unit)?,
     ): OwnedPurchase? {
         val pay = ensureConnected(context)
         val registry = (context as? ComponentActivity)?.activityResultRegistry
