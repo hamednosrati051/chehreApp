@@ -407,6 +407,54 @@ def main():
         print(f"UNRESOLVED ({len(unresolved)}):")
         for u in sorted(set(unresolved)):
             print("  ", u)
+    strip_myket_aidl_dup()
+
+
+def strip_myket_aidl_dup():
+    """v20: the Myket Billing SDK AAR bundles the AIDL stub
+    com.android.vending.billing.IInAppBillingService — the SAME classes
+    Poolakey's AAR bundles (Poolakey is a main implementation dep, so it
+    is on the Myket flavor's classpath too) — and AGP fails the build on
+    the duplicate classes. Strip the 5 stub classes out of the Myket
+    AAR's classes.jar in the local repo; the Myket SDK keeps working
+    because Poolakey's copy stays on the classpath, and it is a SUPERSET
+    of the Myket one (extra getBuyIntentV3 / checkTrialSubscription /
+    getFeatureConfig methods; the shared transact codes 1-7 are identical).
+    Stripping the other way round would break Bazaar (Poolakey's own code
+    calls the extra methods). Idempotent: a no-op once stripped."""
+    import zipfile
+
+    aar = f"{OUT}/ir/myket/billing/2.3/billing-2.3.aar"
+    if not os.path.exists(aar):
+        return
+    prefix = "com/android/vending/billing/IInAppBillingService"
+    with zipfile.ZipFile(aar) as zin:
+        names = zin.namelist()
+        if "classes.jar" not in names:
+            return
+        jar_bytes = zin.read("classes.jar")
+        entries = {n: zin.read(n) for n in names if n != "classes.jar"}
+    import io
+
+    jin = zipfile.ZipFile(io.BytesIO(jar_bytes))
+    stripped = [n for n in jin.namelist() if n.startswith(prefix)]
+    if not stripped:
+        print("myket AAR: IInAppBillingService already stripped")
+        return
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as jout:
+        for item in jin.infolist():
+            if item.filename.startswith(prefix):
+                continue
+            jout.writestr(item, jin.read(item.filename))
+    entries["classes.jar"] = buf.getvalue()
+    out_buf = io.BytesIO()
+    with zipfile.ZipFile(out_buf, "w", zipfile.ZIP_DEFLATED) as zout:
+        for name, data in entries.items():
+            zout.writestr(name, data)
+    with open(aar, "wb") as fh:
+        fh.write(out_buf.getvalue())
+    print(f"myket AAR: stripped {len(stripped)} IInAppBillingService classes")
 
 
 if __name__ == "__main__":
