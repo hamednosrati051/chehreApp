@@ -197,9 +197,18 @@ fun PacksSheet(
                     if (gift > 0) onGift(gift)
                     onDismiss()
                 } else {
-                    pendingPurchaseId = Billing.createPendingPurchase(p.id)
-                    val sender = Billing.getBuyIntentSender(context, p.bazaar_sku)
-                    buyLauncher.launch(IntentSenderRequest.Builder(sender).build())
+                    // v20: مایکت با SDK رسمی مایکت — ردیف pending از پیش
+                    // ساخته نمی‌شود (SDK کالبکِ شروعِ جریان ندارد)؛
+                    // وریفای سروری وقتی pendingId null است ردیف خرید را
+                    // خودش می‌سازد.
+                    val purchase = Billing.purchaseProduct(context, p.bazaar_sku) ?: run {
+                        onError("خرید لغو شد")
+                        return@launch
+                    }
+                    val gift = Billing.verifyAndConsume(context, purchase, packId = p.id, pendingId = null)
+                    onPurchased()
+                    if (gift > 0) onGift(gift)
+                    onDismiss()
                 }
             } catch (e: Exception) {
                 // v17 فالبک: فقط خطای راه‌اندازی خرید (BillingLaunchException) —

@@ -31,7 +31,7 @@ from werkzeug.security import generate_password_hash  # noqa: E402
 from app import create_app  # noqa: E402
 from app.config import Config  # noqa: E402
 from app.extensions import db  # noqa: E402
-from app.models import AppCoinPack, AppOtpCode, AppUser  # noqa: E402
+from app.models import AppCoinPack, AppOtpCode, AppPurchase, AppUser  # noqa: E402
 from app.services import coins as coins_svc  # noqa: E402
 
 PASSED = 0
@@ -195,6 +195,11 @@ def main():
         check("bazaar: coins credited (50)",
               j.get("coins") == 50 and balance() == 50, f"got {j} balance={balance()}")
         check("bazaar: not already_credited", j.get("already_credited") is False)
+        row_b = AppPurchase.query.filter_by(
+            bazaar_purchase_token="tok-bazaar-1").first()
+        check("bazaar: gateway=bazaar",
+              row_b is not None and row_b.gateway == "bazaar",
+              f"got {row_b.gateway if row_b else None}")
 
         # --- ۲) همان توکن بازار دوباره: شارژ مجدد ممنوع ---
         r = _verify(client, auth, pack.id, "tok-bazaar-1", data_b,
@@ -214,6 +219,11 @@ def main():
         check("myket: consumed", j.get("status") == "consumed", f"got {j}")
         check("myket: coins credited (balance 100)",
               j.get("coins") == 50 and balance() == 100, f"got {j} balance={balance()}")
+        row_m = AppPurchase.query.filter_by(
+            bazaar_purchase_token="tok-myket-1").first()
+        check("myket: gateway=myket",
+              row_m is not None and row_m.gateway == "myket",
+              f"got {row_m.gateway if row_m else None}")
 
         # --- ۴) همان توکن مایکت دوباره: شارژ مجدد ممنوع ---
         r = _verify(client, auth, pack.id, "tok-myket-1", data_m,

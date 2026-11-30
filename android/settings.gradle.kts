@@ -19,6 +19,9 @@ dependencyResolutionManagement {
         // local-repo by fetch-deps.py; the repo declaration is needed so
         // Gradle can resolve the module metadata offline.
         maven { url = uri("https://jitpack.io") }
+        // v20: Myket Billing Client SDK. Same pattern as JitPack above:
+        // the artifact is pre-fetched into local-repo by fetch-deps.py.
+        maven { url = uri("https://maven.myket.ir") }
     }
 }
 rootProject.name = "chehreApp"

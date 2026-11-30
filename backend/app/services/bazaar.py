@@ -182,6 +182,14 @@ def verify_purchase(user, pack, purchase_token, purchase_data, signature,
     if not signature or not verify_signature(purchase_data or "", signature):
         raise ValueError("invalid bazaar signature")
 
+    # پرچم فروشگاه: پک برای بازار خاموش باشد، با امضای معتبر هم سکه
+    # ندهد — فقط قایم‌شدن دکمه در اپ کافی نیست؛ سرور جلوی شارژ را
+    # می‌گیرد. این چک عمداً بعد از وریفای امضاست تا خرید مایکت
+    # (که امضای بازار را ندارد) به شاخه‌ی مایکت بیفتد، نه اینکه
+    # با پرچم بازار رد شود.
+    if pack is not None and not getattr(pack, "bazaar_enabled", True):
+        raise ValueError("pack not enabled for this store")
+
     # v19: اگر ردیف pending نیست و پی‌لود به کاربر دیگری اشاره می‌کند،
     # خرید مال اوست نه کاربر فعلی — به حساب اشتباه شارژ نکن. وقتی
     # ردیف pending هست، مالکیتش بالاتر چک شده است.

@@ -13,10 +13,10 @@ android {
         applicationId = "ir.inourai.newapp"
         minSdk = 26
         targetSdk = 34
-        // v19: ۶ آیتم (مایکت، developer payload، بازیابی خرید،
-        // اسلات‌های تبلیغاتی خانه، BazaarUpdater).
-        versionCode = 19
-        versionName = "1.9"
+        // v20: Myket flavor migrates to the Myket Billing Client SDK 2.3
+        // (was hand-written AIDL — same failure as Bazaar pre-v17).
+        versionCode = 20
+        versionName = "2.0"
     }
 
     // دو خروجی از یک کد (v15 برای مایکت): بازار و مایکت — همان versionCode/versionName.
@@ -29,6 +29,14 @@ android {
         }
         create("myket") {
             dimension = "store"
+            // v20: placeholders the Myket Billing SDK's own manifest
+            // needs (${marketApplicationId} / ${marketBindAddress} /
+            // ${marketPermission}); myket flavor only — the Bazaar
+            // flavor never merges the SDK's manifest.
+            manifestPlaceholders["marketApplicationId"] = "ir.mservices.market"
+            manifestPlaceholders["marketBindAddress"] =
+                "ir.mservices.market.InAppBillingService.BIND"
+            manifestPlaceholders["marketPermission"] = "ir.mservices.market.BILLING"
         }
     }
 
@@ -108,6 +116,12 @@ configurations.all {
     resolutionStrategy {
         force("androidx.core:core:1.13.1")
         force("androidx.core:core-ktx:1.13.1")
+        // v20: the Myket Billing SDK pulls OkHttp 5.3.0, but Retrofit
+        // 2.11.0 (the app's whole API layer) is built against OkHttp
+        // 4.x — keep 4.12.0 so the SDK's plain HTTP use stays on the
+        // version the app is proven with. Same for logging-interceptor.
+        force("com.squareup.okhttp3:okhttp:4.12.0")
+        force("com.squareup.okhttp3:logging-interceptor:4.12.0")
     }
 }
 
@@ -142,6 +156,12 @@ dependencies {
     // در هر دو فلِیور کامپایل می‌شود ولی فقط فلِیور بازار صدایش می‌زند؛
     // مایکت همان AIDL دستی را دارد (dispatch در Billing).
     implementation("com.github.cafebazaar.Poolakey:poolakey:2.3.0")
+
+    // v20: Myket Billing Client SDK 2.3 (maven.myket.ir) — flavor-scoped:
+    // ONLY the Myket flavor links it, so none of its manifest entries
+    // (permission, queries, proxy activities) leak into the Bazaar APK.
+    // The Myket flavor's manifestPlaceholders above feed the SDK manifest.
+    myketImplementation("ir.myket:billing:2.3")
 
     // v19 (9): BazaarUpdater — به‌روزرسانی درون‌برنامه‌ای از بازار (JitPack).
     // در هر دو فلِیور کامپایل می‌شود ولی فقط فلِیور بازار صدایش می‌زند

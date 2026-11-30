@@ -278,6 +278,9 @@ def main():
         check("pending verify: token attached to the pending row",
               AppPurchase.query.get(pending_id).bazaar_purchase_token
               == "tok-v16-pending-1")
+        check("pending verify: gateway=bazaar on the linked row",
+              AppPurchase.query.get(pending_id).gateway == "bazaar",
+              f"got {AppPurchase.query.get(pending_id).gateway}")
         # تکرار همان توکن بدون pending_id: idempotent مثل قبل.
         r = _verify(client, auth, pack.id, "tok-v16-pending-1", data_p,
                     _sign(bazaar_priv, data_p))

@@ -182,6 +182,13 @@ def verify_purchase(user, pack, purchase_token, purchase_data, signature,
     if not signature or not verify_signature(purchase_data or "", signature):
         raise ValueError("invalid myket signature")
 
+    # پرچم فروشگاه: پک برای مایکت خاموش باشد، با امضای معتبر هم سکه
+    # ندهد — فقط قایم‌شدن دکمه در اپ کافی نیست؛ سرور جلوی شارژ را
+    # می‌گیرد. این چک عمداً بعد از وریفای امضاست تا شارژ فقط وقتی
+    # انجام شود که امضای همین استور معتبر بوده و پرچمش روشن است.
+    if pack is not None and not getattr(pack, "myket_enabled", True):
+        raise ValueError("pack not enabled for this store")
+
     # v19: اگر ردیف pending نیست و پی‌لود به کاربر دیگری اشاره می‌کند،
     # خرید مال اوست نه کاربر فعلی — به حساب اشتباه شارژ نکن. وقتی
     # ردیف pending هست، مالکیتش بالاتر چک شده است.
@@ -210,6 +217,7 @@ def verify_purchase(user, pack, purchase_token, purchase_data, signature,
             amount_irr=pack.price_toman * 10,
             status="pending",
             developer_payload=payload_raw,
+            gateway="myket",
         )
         db.session.add(existing)
         try:
@@ -241,6 +249,10 @@ def verify_purchase(user, pack, purchase_token, purchase_data, signature,
     # نسخه‌ی ۱۶: ردیف pendingِ وصل‌شده اینجا توکنش را می‌گیرد.
     if not existing.bazaar_purchase_token:
         existing.bazaar_purchase_token = purchase_token
+    # برچسب درگاه: ردیفِ وریفای‌شده با همین استور مال مایکت است —
+    # ردیف pendingِ از قبل ساخته‌شده (gateway پیش‌فرض «بازار») هم
+    # همین‌جا درست می‌شود، وگرنه ادمین خرید مایکت را بازار نشان می‌دهد.
+    existing.gateway = "myket"
     # v19: پی‌لود روی ردیف (تازه یا pendingِ وصل‌شده) ذخیره می‌شود؛
     # وقتی pending گم شده، خریدار از همین‌جا پیداشدنی است.
     if payload_raw:

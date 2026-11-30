@@ -261,8 +261,12 @@ def otp_request():
         return jsonify({"error": "mobile required"}), 400
     # نسخه‌ی ۱۶: وقتی ورود با پیامک خاموش است، پیش از rate-limit و
     # ساخت OTP و هر تماس پیامکی، با 503 رد می‌شود (اپ کاربر را به
-    # ورود با بازار هدایت می‌کند).
-    if _sms_login_disabled():
+    # ورود با بازار هدایت می‌کند). این چکِ سراسری فقط برای بازار و
+    # نسخه‌های قدیمیِ بدون استور است؛ درخواست مایکت از آن رد می‌شود و
+    # فقط با دکمه‌ی خودش (myket_sms_login_disabled) کنترل می‌شود —
+    # وگرنه خاموش کردن پیامک برای بازار، ورود با موبایل مایکت را هم
+    # می‌بست.
+    if _valid_store(body) != "myket" and _sms_login_disabled():
         return jsonify({"error": "sms_disabled"}), 503
     # v19 مایکت: شاخه‌ی جدا — فقط وقتی درخواست از نسخه‌ی مایکت است؛
     # چکِ سراسری بازار دست نمی‌خورد. (اپ استور را با درخواست می‌فرستد؛
@@ -1970,7 +1974,10 @@ def verify_purchase_route():
                 g.user.id, pack_id, purchase_token, "bazaar", False,
                 str(exc), pending_id,
             )
-            return jsonify({"error": str(exc)}), 400
+            # پک برای این استور خاموش است → ۴۰۳ (بقیه‌ی خطاهای
+            # وریفای ۴۰۰ می‌مانند).
+            status = 403 if str(exc) == "pack not enabled for this store" else 400
+            return jsonify({"error": str(exc)}), status
         try:
             purchase, already, gift_granted = myket_svc.verify_purchase(
                 g.user,
@@ -1986,7 +1993,10 @@ def verify_purchase_route():
                 g.user.id, pack_id, purchase_token, "myket", False,
                 str(exc2), pending_id,
             )
-            return jsonify({"error": str(exc2)}), 400
+            # پک برای این استور خاموش است → ۴۰۳ (بقیه‌ی خطاهای
+            # وریفای ۴۰۰ می‌مانند).
+            status = 403 if str(exc2) == "pack not enabled for this store" else 400
+            return jsonify({"error": str(exc2)}), status
         except RuntimeError as exc2:
             _log_verify_attempt(
                 g.user.id, pack_id, purchase_token, "myket", False,

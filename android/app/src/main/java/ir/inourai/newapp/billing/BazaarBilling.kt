@@ -288,8 +288,10 @@ private const val API_VERSION = 3
 private const val TYPE_INAPP = "inapp"
 
 /** سقف انتظار برای اتصال به سرویس استور؛ بیشتر از این یعنی استور
- *  جواب نمی‌دهد و به‌جای سکوتِ بی‌پایان، خطای قابل‌نمایش برمی‌گردد. */
-private const val BIND_TIMEOUT_MS = 15_000L
+ *  جواب نمی‌دهد و به‌جای سکوتِ بی‌پایان، خطای قابل‌نمایش برمی‌گردد.
+ *  internal است تا پیاده‌سازی SDK مایکت (سورس‌ست فلِیور) هم از همان
+ *  مقدار استفاده کند. */
+internal const val BIND_TIMEOUT_MS = 15_000L
 
 /** پرداخت یک استور (بازار یا مایکت) با همان AIDL خام؛ فقط پکیج استور
  *  و اکشن bind فرق می‌کند. پک‌ها از سرور می‌آیند (GET /coins/packs) و
@@ -685,7 +687,7 @@ open class StoreBilling(
 class PoolakeyStoreBilling(
     marketPackage: String,
     bindAction: String,
-) : StoreBilling(marketPackage, bindAction) {
+) : StoreBilling(marketPackage, bindAction), PurchaseFlowBilling {
     @Volatile
     private var payment: Payment? = null
 
@@ -760,7 +762,7 @@ class PoolakeyStoreBilling(
      *  کاربر پرداخت را لغو کرد. onFlowBegan وقتی صدا زده می‌شود که صفحه‌ی
      *  پرداخت بازار دارد باز می‌شود (همان‌جا ردیف pending ساخته می‌شود — B2).
      *  هر شکست دیگر BillingLaunchException است. */
-    suspend fun purchaseProduct(
+    override suspend fun purchaseProduct(
         context: Context,
         sku: String,
         onFlowBegan: (() -> Unit)? = null,
@@ -869,19 +871,42 @@ class PoolakeyStoreBilling(
     }
 }
 
-/** نقطه‌ی ورود پرداخت برای همین بیلد: پکیج استور و اکشن bind از
- *  StoreConfig فلِیور می‌آیند (src/bazaar و src/myket) — فلِیور بازار → بازار،
- *  فلِیور مایکت → مایکت. فلِیور بازار با Poolakey می‌خرد، مایکت با همان
- *  AIDL دستی؛ بقیه‌ی جریان (وریفای سروری، pending، بازیابی) یکی است. */
+/** خرید با SDK استور (Poolakey برای بازار، Myket Billing Client SDK
+ *  برای مایکت)؛ null یعنی کاربر لغو کرد. onFlowBegan فقط وقتی صدا زده
+ *  می‌شود که SDK بگوید صفحه‌ی پرداخت دارد باز می‌شود — مایکت چنین
+ *  کالبکی ندارد و آن را نادیده می‌گیرد (پس برای مایکت هیچ pendingی
+ *  از پیش ساخته نمی‌شود). */
+interface PurchaseFlowBilling {
+    suspend fun purchaseProduct(
+        context: Context,
+        sku: String,
+        onFlowBegan: (() -> Unit)? = null,
+    ): OwnedPurchase?
+}
+
+/** نقطه‌ی ورود پرداخت برای همین بیلد: فلِیور بازار → Poolakey (ساخت
+ *  مستقیم، دقیقاً مثل قبل)، فلِیور مایکت → Myket Billing Client SDK
+ *  2.3. بقیه‌ی جریان (وریفای سروری، pending، بازیابی) یکی است. */
 object Billing {
     private val delegate: StoreBilling =
         if (StoreConfig.STORE_ID == "bazaar") {
             PoolakeyStoreBilling(StoreConfig.MARKET_PACKAGE, StoreConfig.BILLING_BIND_ACTION)
         } else {
-            StoreBilling(StoreConfig.MARKET_PACKAGE, StoreConfig.BILLING_BIND_ACTION)
+            // فلِیور مایکت: MyketStoreBilling در سورس‌ست مایکت زندگی
+            // می‌کند و SDK مایکت را (که فقط همان فلِیور لینک می‌کند)
+            // صدا می‌زند، پس سورس‌ست main نمی‌تواند مستقیم به آن ارجاع
+            // دهد — با reflection ساخته می‌شود (minify خاموش است، پس
+            // کلاس حذف نمی‌شود).
+            val cls = Class.forName("ir.inourai.newapp.billing.MyketStoreBilling")
+            val ctor = cls.getConstructor(String::class.java, String::class.java)
+            ctor.newInstance(
+                StoreConfig.MARKET_PACKAGE,
+                StoreConfig.BILLING_BIND_ACTION,
+            ) as StoreBilling
         }
 
-    /** true یعنی همین فلِیور با Poolakey می‌خرد (بازار)؛ مایکت همان AIDL دستی است. */
+    /** true یعنی همین فلِیور با Poolakey می‌خرد (بازار)؛ مایکت با SDK
+     *  رسمی مایکت می‌خرد. */
     val isPoolakey: Boolean get() = delegate is PoolakeyStoreBilling
 
     suspend fun getBuyIntentSender(
@@ -894,8 +919,8 @@ object Billing {
     fun parsePurchaseResult(data: Intent?): OwnedPurchase? =
         delegate.parsePurchaseResult(data)
 
-    /** v19 (5): ذخیره‌ی توکنِ وریفای‌نشده (مسیر AIDL مایکت — نتیجه‌ی
-     *  Intent خرید) + وریفایِ دوباره‌اش در resume بعدی. */
+    /** v19 (5): ذخیره‌ی توکنِ وریفای‌نشده (هر دو SDK موقع موفقیتِ خرید
+     *  صدایش می‌زنند) + وریفایِ دوباره‌اش در resume بعدی. */
     fun persistUnverifiedPurchase(context: Context, purchase: OwnedPurchase) =
         delegate.persistUnverifiedPurchase(context, purchase)
 
@@ -921,18 +946,21 @@ object Billing {
     suspend fun recoverPurchases(context: Context): Int =
         delegate.recoverPurchases(context)
 
-    /** خرید با Poolakey (فقط فلِیور بازار)؛ null یعنی کاربر لغو کرد.
-     *  onFlowBegan وقتی صدا زده می‌شود که صفحه‌ی پرداخت دارد باز می‌شود. */
+    /** خرید با SDK استور (Poolakey برای بازار، Myket SDK برای مایکت)؛
+     *  null یعنی کاربر لغو کرد. onFlowBegan وقتی صدا زده می‌شود که
+     *  صفحه‌ی پرداخت دارد باز می‌شود (فقط Poolakey چنین کالبکی دارد). */
     suspend fun purchaseProduct(
         context: Context,
         sku: String,
         onFlowBegan: (() -> Unit)? = null,
     ): OwnedPurchase? {
-        val poolakey = delegate as? PoolakeyStoreBilling
-            ?: throw IllegalStateException("purchaseProduct is Bazaar-only")
-        return poolakey.purchaseProduct(context, sku, onFlowBegan)
+        val flow = delegate as? PurchaseFlowBilling
+            ?: throw IllegalStateException("purchaseProduct is not supported for this store")
+        return flow.purchaseProduct(context, sku, onFlowBegan)
     }
 
-    /** قطع اتصال استور (موقع destroy شدن اپ)؛ برای مایکت هیچ‌کاری نمی‌کند. */
+    /** قطع اتصال استور (موقع destroy شدن اپ)؛ برای AIDL دستی هیچ‌کاری
+     *  نمی‌کند (مسیر AIDL دیگر هیچ فلِیوری را سرو نمی‌کند — بازار
+     *  Poolakey دارد، مایکت Myket SDK؛ کد AIDL فقط برای سازگاری مانده). */
     fun disconnect() = delegate.disconnect()
 }
