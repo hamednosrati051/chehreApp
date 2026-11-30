@@ -785,14 +785,15 @@ def create_generation():
             gen.model_id = role_model.id
     db.session.commit()
     # صف: worker با send_task برمی‌دارد (نام تسک در worker.py).
-    from .worker import celery_app
+    # صف پولی/رایگان جدا است (رفع ۲۰۲۶-۱۱-۳۰): منبع رزرو صف را می‌سازد.
+    from .worker import celery_app, queue_for_source
 
     task = (
         "app.worker.process_image_job"
         if kind == "image"
         else "app.worker.process_voice_job"
     )
-    celery_app.send_task(task, args=[gen.id])
+    celery_app.send_task(task, args=[gen.id], queue=queue_for_source(source))
     return jsonify({"id": gen.id, "status": gen.status}), 201
 
 
@@ -923,9 +924,13 @@ def create_generation_with_image():
         storage_svc.delete_url(input_url)
         _refund_and_drop_generation(gen, reserved=True)
         return jsonify({"error": "failed to create generation"}), 500
-    from .worker import celery_app
+    from .worker import celery_app, queue_for_source
 
-    celery_app.send_task("app.worker.process_image_job", args=[gen.id])
+    celery_app.send_task(
+        "app.worker.process_image_job",
+        args=[gen.id],
+        queue=queue_for_source(source),
+    )
     return jsonify({"id": gen.id, "status": gen.status}), 201
 
 

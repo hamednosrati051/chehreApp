@@ -1,0 +1,15 @@
+[Unit]
+Description=New app Celery worker (paid queue)
+After=network.target mysql.service redis-server.service
+Requires=mysql.service redis-server.service
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/new-app/backend
+EnvironmentFile=/opt/new-app/backend/.env
+ExecStart=/opt/new-app/venv/bin/celery -A app.worker.celery_app worker -Q paid --loglevel=info --concurrency=4
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

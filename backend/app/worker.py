@@ -8,6 +8,7 @@ import time
 
 import requests
 from celery import Celery
+from kombu import Queue
 
 from .config import Config
 
@@ -16,6 +17,31 @@ celery_app = Celery(
     broker=Config.CELERY_BROKER_URL,
     backend=Config.CELERY_RESULT_BACKEND,
 )
+
+
+# صف‌های جدا برای پولی و رایگان (رفع ۲۰۲۶-۱۱-۳۰ — شلوغی):
+# نسل پولی (سکه) به صف paid با ۴ اسلات، نسل هدیه/رایگان به صف free
+# با ۲ اسلات می‌رود؛ کاربر پولی دیگر پشت رایگان‌ها معطل نمی‌شود.
+# مجموع ۶ اسلات مثل قبل است. تور ایمنی: اگر جایی صف داده نشد،
+# task_routes تسک را به paid می‌فرستد تا هرگز در صف پیش‌فرض نماند.
+PAID_QUEUE = "paid"
+FREE_QUEUE = "free"
+FREE_SOURCES = ("gift", "free")
+
+
+def queue_for_source(source):
+    """صف نسل از روی منبع رزرو: هدیه/رایگان → free، بقیه (سکه) → paid."""
+    return FREE_QUEUE if source in FREE_SOURCES else PAID_QUEUE
+
+
+celery_app.conf.task_queues = (
+    Queue(PAID_QUEUE),
+    Queue(FREE_QUEUE),
+)
+celery_app.conf.task_routes = {
+    "app.worker.process_image_job": {"queue": PAID_QUEUE},
+    "app.worker.process_voice_job": {"queue": PAID_QUEUE},
+}
 
 
 # تلاش مجدد دانلود نتیجه‌ی provider (رفع ۲۰۲۶-۱۱-۲۷ — تایم‌اوت خواندن OVH؛
