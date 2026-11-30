@@ -269,6 +269,10 @@ def main():
         ("com.github.cafebazaar", "bazaarUpdater", "1.2.0"),
         # v20: Myket Billing Client SDK (maven.myket.ir).
         ("ir.myket", "billing", "2.3"),
+        # v20: logging-interceptor 4.12.0 — the Myket SDK pulls 5.3.0,
+        # but the build forces OkHttp 4.12.0 (Retrofit 2.11), so the
+        # matching 4.12.0 interceptor must be fetchable too.
+        ("com.squareup.okhttp3", "logging-interceptor", "4.12.0"),
         # v19 (6): Adivery SDK — third-party banner ads (Maven Central).
         ("com.adivery", "sdk", "4.10.0"),
     ]
