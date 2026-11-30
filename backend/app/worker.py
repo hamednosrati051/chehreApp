@@ -1,6 +1,7 @@
 """صف تولید (Celery). تسک‌ها Flask context را داخل خودشان می‌سازند
 تا routes بدون چرخه‌ی import بتوانند با send_task صف بگذارند."""
 
+import datetime
 import os
 import tempfile
 import time
@@ -221,6 +222,9 @@ def process_image_job(generation_id):
         if not gen:
             return
         gen.status = "processing"
+        # ساعت شروع واقعی اجرا — سویپر ۲۵۰ ثانیه را از اینجا می‌سنجد،
+        # نه از created_at (رفع ۲۰۲۶-۱۱-۳۰: انتظار در صف بودجه را می‌خورد).
+        gen.started_at = datetime.datetime.utcnow()
         db.session.commit()
         try:
             world = AppWorld.query.get(gen.world_id)

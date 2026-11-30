@@ -398,37 +398,74 @@ def reconcile_zibal_purchases():
 
 STALE_GENERATION_SECONDS = 250
 
+# سقف انتظار در صف برای ردیف‌های queued (تسک Celeryشان مرده باشد):
+# ۱۵ دقیقه — خیلی بیشتر از انتظار سالم در صفِ شلوغ، ولی جلوی گیرکردن
+# ابدی ردیفی که تسکش گم شده را می‌گیرد (رفع ۲۰۲۶-۱۱-۳۰).
+QUEUED_STALE_GENERATION_SECONDS = 900
+
 STALE_GENERATION_ERROR = "generation timed out (stale for more than 250s)"
+
+QUEUED_STALE_GENERATION_ERROR = (
+    "generation timed out in queue (stale for more than 900s)"
+)
 
 
 def fail_stale_generations(older_than_s=STALE_GENERATION_SECONDS):
     """ناموفق‌کردن نسل‌های گیرکرده (دستور حامد ۲۰۲۶-۱۱-۱۸).
 
-    هر نسل جدا با ساعت شروع خودش سنجیده می‌شود: ردیف‌های processing یا
-    queued که از created_atشان بیشتر از older_than_s گذشته باشد —
-    یعنی تسک Celeryشان مرده یا گیر کرده و هیچ‌وقت تمام نمی‌شوند
-    (مثل نسل ۱۱۲۵ که ری‌استارت ورکر وسط دیپلوی کشتش). هر ردیف
-    failed می‌شود + completed_at می‌خورد + اگر شارژ شده بود رزرو
-    برمی‌گردد (refund_reservation؛ سکه یا اعتبار هدیه) تا کاربر
-    بتواند دوباره بزند؛ اپ با دیدن failed حلقه‌ی نظرسنجی را می‌شکند
-    و «ناموفق تولید عکس» نشان می‌دهد.
+    ساعت از لحظه‌ی شروع واقعی اجرا سنجیده می‌شود، نه از ثبت (رفع
+    ۲۰۲۶-۱۱-۳۰): ردیف processing که از started_at آن بیشتر از
+    older_than_s گذشته باشد — یعنی ورکر آن را برداشته ولی تماس با
+    پرووایدر گیر کرده (مثل نسل ۱۱۲۵ که ری‌استارت ورکر وسط دیپلوی
+    کشتش). ردیف queued فقط وقتی مرده می‌شود که از created_at آن بیشتر
+    از QUEUED_STALE_GENERATION_SECONDS (۱۵ دقیقه) گذشته باشد؛ انتظار
+    سالم در صفِ شلوغ بودجه‌ی ۲۵۰ ثانیه را نمی‌خورد. ردیف processing
+    بدون started_at (برداشته‌شده پیش از این تغییر) با created_at
+    سنجیده می‌شود تا تورِ ایمنی قدیمی در گذار حفظ شود. هر ردیف failed
+    می‌شود + completed_at می‌خورد + اگر شارژ شده بود رزرو برمی‌گردد
+    (refund_reservation؛ سکه یا اعتبار هدیه) تا کاربر بتواند دوباره
+    بزند؛ اپ با دیدن failed حلقه‌ی نظرسنجی را می‌شکند و «ناموفق تولید
+    عکس» نشان می‌دهد.
     برمی‌گرداند: تعداد ردیف‌های ناموفق‌شده.
     """
     from app.services import coins as coins_svc
 
-    cutoff = datetime.datetime.utcnow() - datetime.timedelta(seconds=older_than_s)
+    now = datetime.datetime.utcnow()
+    cutoff = now - datetime.timedelta(seconds=older_than_s)
+    queued_cutoff = now - datetime.timedelta(
+        seconds=QUEUED_STALE_GENERATION_SECONDS
+    )
     stale = (
         AppGeneration.query.filter(
-            AppGeneration.status.in_(("queued", "processing")),
-            AppGeneration.created_at < cutoff,
+            or_(
+                and_(
+                    AppGeneration.status == "processing",
+                    or_(
+                        AppGeneration.started_at < cutoff,
+                        and_(
+                            AppGeneration.started_at.is_(None),
+                            AppGeneration.created_at < cutoff,
+                        ),
+                    ),
+                ),
+                and_(
+                    AppGeneration.status == "queued",
+                    AppGeneration.created_at < queued_cutoff,
+                ),
+            )
         ).all()
     )
     failed = 0
     for gen in stale:
         try:
             user = AppUser.query.get(gen.user_id)
+            was_queued = gen.status == "queued"
             gen.status = "failed"
-            gen.error_message = STALE_GENERATION_ERROR
+            gen.error_message = (
+                QUEUED_STALE_GENERATION_ERROR
+                if was_queued
+                else STALE_GENERATION_ERROR
+            )
             if gen.charged and user is not None:
                 try:
                     coins_svc.refund_reservation(user, gen)

@@ -325,6 +325,10 @@ class AppGeneration(db.Model):
     usage_json = db.Column(db.JSON, nullable=True)
     error_message = db.Column(db.String(500))
     created_at = db.Column(db.DateTime, server_default=db.func.now(), nullable=False)
+    # لحظه‌ی برداشتن نسل توسط ورکر (شروع واقعی اجرا)؛ سقف ۲۵۰ ثانیه‌ای
+    # سویپر از اینجا سنجیده می‌شود، نه از created_at — وگرنه انتظار در
+    # صف بودجه را می‌خورد و نسل سالم مرده می‌شود (۲۰۲۶-۱۱-۳۰).
+    started_at = db.Column(db.DateTime, nullable=True)
     completed_at = db.Column(db.DateTime)
 
 

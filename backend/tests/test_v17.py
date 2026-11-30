@@ -996,7 +996,10 @@ def main():
         db.session.add(stale_gift)
         db.session.commit()
         stale_gift.charged = True
-        stale_gift.created_at = past
+        # صف: سقف ۱۵ دقیقه است (رفع ۲۰۲۶-۱۱-۳۰) — ۵ دقیقه هنوز سالم است.
+        stale_gift.created_at = datetime.datetime.utcnow() - datetime.timedelta(
+            minutes=16
+        )
         db.session.commit()
         fresh = AppGeneration(
             id=next_id(), user_id=user.id, kind="image",
