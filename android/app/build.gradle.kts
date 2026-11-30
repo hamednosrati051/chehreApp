@@ -161,7 +161,10 @@ dependencies {
     // ONLY the Myket flavor links it, so none of its manifest entries
     // (permission, queries, proxy activities) leak into the Bazaar APK.
     // The Myket flavor's manifestPlaceholders above feed the SDK manifest.
-    myketImplementation("ir.myket:billing:2.3")
+    // NOTE: add("myketImplementation", ...) — the Kotlin-DSL typed
+    // accessor myketImplementation does not resolve here (script
+    // compilation error), the string form does.
+    add("myketImplementation", "ir.myket:billing:2.3")
 
     // v19 (9): BazaarUpdater — به‌روزرسانی درون‌برنامه‌ای از بازار (JitPack).
     // در هر دو فلِیور کامپایل می‌شود ولی فقط فلِیور بازار صدایش می‌زند
