@@ -253,6 +253,16 @@ def verify_purchase(user, pack, purchase_token, purchase_data, signature,
     # وقتی pending گم شده، خریدار از همین‌جا پیداشدنی است.
     if payload_raw:
         existing.developer_payload = payload_raw
+    # Claim اتمی پیش از شارژ (رفع دوبار شارژ ۲۰۲۶-۱۲-۰۱، خرید ۳۸۷۲):
+    # وریفای هم‌زمان دوم اینجا ۰ ردیف می‌گیرد و already_credited
+    # برمی‌گردد. شارژ و تغییر وضعیت در همان یک تراکنش می‌مانند، پس
+    # rollback ردیف را به pending برمی‌گرداند و سکه گم نمی‌شود.
+    if not coins_svc.claim_purchase_for_settlement(existing):
+        db.session.rollback()
+        fresh = AppPurchase.query.get(existing.id)
+        if fresh is not None and fresh.status in ("verified", "consumed"):
+            return fresh, True, 0
+        raise RuntimeError("purchase could not be claimed for settlement")
     coins_svc.credit_coins(
         user, pack.coins if pack else 0,
         reason="purchase", ref_type="purchase", ref_id=existing.id,
@@ -260,7 +270,7 @@ def verify_purchase(user, pack, purchase_token, purchase_data, signature,
     )
     # هدیه‌ی خرید (v11): فقط همین‌جا (وریفای تازه)، در همان تراکنش.
     # scope 'every' = هر خرید این پک؛ 'first' = فقط اولین خرید وریفای‌شده‌ی
-    # همین پک برای همین کاربر (ردیف فعلی هنوز pending است، پس در شمار نمی‌آید).
+    # همین پک برای همین کاربر (ردیف فعلی با id کنار گذاشته می‌شود، پس در شمار نمی‌آید).
     gift_granted = 0
     gift_coins = getattr(pack, "gift_coins", 0) or 0
     if gift_coins > 0 and pack is not None:

@@ -7,7 +7,7 @@
 """
 
 from ..extensions import db
-from ..models import AppCoinBalance, AppCoinLedger, AppGeneration, AppUser
+from ..models import AppCoinBalance, AppCoinLedger, AppGeneration, AppPurchase, AppUser
 
 
 def get_balance(user):
@@ -22,6 +22,32 @@ def _ledger(user_id, delta, reason, ref_type=None, ref_id=None):
             ref_type=ref_type, ref_id=ref_id,
         )
     )
+
+
+def claim_purchase_for_settlement(purchase):
+    """Claim اتمی ردیف خرید برای تسویه؛ برمی‌گرداند True اگر همین فراخواننده
+    برنده‌ی claim شد (ردیف pending/failed بود و حالا consumed است)، و False
+    اگر ردیف را کس دیگری پیش‌تر تسویه کرده است.
+
+    رفع دوبار شارژ ۲۰۲۶-۱۲-۰۱ (خرید مایکت ۳۸۷۲): دو وریفای هم‌زمان هر دو
+    ردیف را pending می‌دیدند و هر دو شارژ می‌کردند، چون چک «قبلاً تسویه
+    شده؟» و شارژ در دو مرحله‌ی جدا بودند. UPDATE شرطی داخل همین تراکنش
+    قفل ردیف را می‌گیرد؛ وریفای هم‌زمان دوم روی همان قفل می‌ایستد تا
+    اولی commit کند، بعد ۰ ردیف می‌گیرد و بازنده می‌شود. اگر تراکنش
+    rollback شود، ردیف به pending/failed برمی‌گردد و تلاش بعدی هنوز
+    می‌تواند تسویه کند — پس با claim سکه‌ای گم نمی‌شود. failed هم
+    پذیرفته می‌شود تا تسویه‌ی دیرهنگام (جاروی زیبال) مثل قبل کار کند.
+    همان الگوی اتمیک refund_reservation و credit_coins.
+    """
+    rows = (
+        AppPurchase.query.filter_by(id=purchase.id)
+        .filter(AppPurchase.status.in_(("pending", "failed")))
+        .update({"status": "consumed"}, synchronize_session=False)
+    )
+    if rows:
+        purchase.status = "consumed"
+        return True
+    return False
 
 
 def credit_coins(user, amount, reason="purchase", ref_type=None, ref_id=None, commit=True):

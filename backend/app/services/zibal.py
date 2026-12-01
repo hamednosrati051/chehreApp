@@ -159,6 +159,14 @@ def settle_purchase(user, pack, purchase):
         purchase.deleted_at = None
     if pack is None:
         pack = AppCoinPack.query.get(purchase.pack_id)
+    # Claim اتمی پیش از شارژ (رفع دوبار شارژ ۲۰۲۶-۱۲-۰۱) — همان توضیح
+    # myket.py/bazaar.py: وریفای هم‌زمان دوم already_credited برمی‌گردد.
+    if not coins_svc.claim_purchase_for_settlement(purchase):
+        db.session.rollback()
+        fresh = AppPurchase.query.get(purchase.id)
+        if fresh is not None and fresh.status in ("verified", "consumed"):
+            return fresh, True, 0
+        raise RuntimeError("purchase could not be claimed for settlement")
     coins_svc.credit_coins(
         user,
         pack.coins if pack else 0,
