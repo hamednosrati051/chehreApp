@@ -6,9 +6,10 @@
 504/499.
 
 رفع: روت فقط یک ردیف تاریخچه می‌سازد و تسک Celery را در صف free
-می‌گذارد (۲۰۲ + job_id)؛ تسک با بچ‌های ۵۰۰تایی FCM v1 (‎/batch)
-می‌فرستد، به‌ازای هر کاربر فقط تازه‌ترین توکن را می‌گیرد، و توکن‌های
-کهنه را حتی با شکست جزئی هم پاک می‌کند. ادمین وضعیت را از
+می‌گذارد (۲۰۲ + job_id)؛ تسک با ارسال‌های تکی موازی FCM v1
+می‌فرستد (‎/batch مرده است — گوگل ۴۰۴ می‌دهد)، به‌ازای هر کاربر
+فقط تازه‌ترین توکن را می‌گیرد، و توکن‌های کهنه را حتی با شکست
+جزئی هم پاک می‌کند. ادمین وضعیت را از
 GET /admin/notifications/<job_id> می‌بیند.
 
 تست روی SQLite است و FCM با یک FakeRequests جایگزین شده؛ هیچ تماس
@@ -55,49 +56,26 @@ class TestConfig(Config):
     ADMIN_TOKEN = "test-admin-token"
 
 
-# ---------------- FCM جعلی: پاسخ بچ multipart ----------------
+# ---------------- FCM جعلی: ارسال تکی ----------------
 
-_BATCH_BOUNDARY = "batch_test_boundary"
+import threading
+import time
 
 
-def _fake_batch_text(tokens):
-    """پاسخ multipart بچ؛ نتیجه‌ی هر توکن از پسوندش معلوم است:
-    ‎:unreg → ۴۰۴ UNREGISTERED، ‎:invalid → ۴۰۰ INVALID_ARGUMENT،
-    ‎:fail → ۵۰۰ INTERNAL، بقیه ۲۰۰."""
-    parts = []
-    for i, tok in enumerate(tokens):
-        if tok.endswith(":unreg"):
-            code, reason, payload = (
-                404, "Not Found",
-                {"error": {"code": 404, "status": "UNREGISTERED",
-                           "message": "token not registered"}},
-            )
-        elif tok.endswith(":invalid"):
-            code, reason, payload = (
-                400, "Bad Request",
-                {"error": {"code": 400, "status": "INVALID_ARGUMENT",
-                           "message": "bad token"}},
-            )
-        elif tok.endswith(":fail"):
-            code, reason, payload = (
-                500, "Internal Server Error",
-                {"error": {"code": 500, "status": "INTERNAL",
-                           "message": "boom"}},
-            )
-        else:
-            code, reason, payload = (
-                200, "OK",
-                {"name": "projects/test-project/messages/msg-%d" % i},
-            )
-        parts.append(
-            "--" + _BATCH_BOUNDARY + "\r\n"
-            "Content-Type: application/http\r\n"
-            "Content-ID: <response-%d>\r\n\r\n" % i
-            + "HTTP/1.1 %d %s\r\n" % (code, reason)
-            + "Content-Type: application/json; charset=UTF-8\r\n\r\n"
-            + json.dumps(payload)
-        )
-    return "\r\n".join(parts) + "\r\n--" + _BATCH_BOUNDARY + "--\r\n"
+def _single_outcome(token):
+    """نتیجه‌ی یک توکن از پسوندش معلوم است: ‎:unreg → ۴۰۴
+    UNREGISTERED، ‎:invalid → ۴۰۰ INVALID_ARGUMENT، ‎:fail → ۵۰۰
+    INTERNAL، بقیه ۲۰۰."""
+    if token.endswith(":unreg"):
+        return 404, {"error": {"code": 404, "status": "UNREGISTERED",
+                                "message": "token not registered"}}
+    if token.endswith(":invalid"):
+        return 400, {"error": {"code": 400, "status": "INVALID_ARGUMENT",
+                                "message": "bad token"}}
+    if token.endswith(":fail"):
+        return 500, {"error": {"code": 500, "status": "INTERNAL",
+                                "message": "boom"}}
+    return 200, {"name": "projects/test-project/messages/msg"}
 
 
 class _FakeResp:
@@ -110,28 +88,66 @@ class _FakeResp:
         return json.loads(self.text)
 
 
+class _FakeSession:
+    """جای requests.Session؛ post را به FakeRequests می‌دهد."""
+
+    def __init__(self, fake):
+        self._fake = fake
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def post(self, url, headers=None, data=None, timeout=None, json=None):
+        return self._fake.post(
+            url, headers=headers, data=data, timeout=timeout, json_body=json
+        )
+
+
 class FakeRequests:
-    """جای requests در fcm؛ فقط requests.post صدا زده می‌شود."""
+    """جای requests در fcm؛ فقط requests.post / Session صدا زده می‌شود.
+
+    post نخ‌ایمن است (قفل دور ثبت تماس) تا تست ۴۰۱ قطعی باشد: دقیقاً
+    اولین تماس ۴۰۱ می‌گیرد، نه دو تا."""
 
     RequestException = __import__("requests").RequestException
 
     def __init__(self, mode="ok"):
         self.mode = mode
         self.calls = []
+        self._lock = threading.Lock()
+        self._per_token = {}
 
-    def post(self, url, headers=None, data=None, timeout=None):
-        self.calls.append({"url": url, "headers": headers or {}, "data": data})
+    def Session(self):
+        return _FakeSession(self)
+
+    def post(self, url, headers=None, data=None, timeout=None, json_body=None):
+        payload = json_body or {}
+        token = ((payload.get("message") or {}).get("token") or "")
+        with self._lock:
+            self.calls.append(
+                {"url": url, "headers": headers or {}, "json": payload}
+            )
+            first = len(self.calls) == 1
+            self._per_token[token] = self._per_token.get(token, 0) + 1
+            nth = self._per_token[token]
         if self.mode == "http500":
             return _FakeResp(500, '{"error": {"status": "INTERNAL"}}')
-        if self.mode == "401_once" and len(self.calls) == 1:
+        if self.mode == "garbage500":
+            return _FakeResp(500, "garbage, not json")
+        if self.mode == "401_once" and first:
             return _FakeResp(401, '{"error": {"status": "UNAUTHENTICATED"}}')
-        body = data.decode("utf-8") if isinstance(data, bytes) else (data or "")
-        tokens = re.findall(r'"token": "([^"]+)"', body)
-        return _FakeResp(
-            200,
-            _fake_batch_text(tokens),
-            "multipart/mixed; boundary=%s" % _BATCH_BOUNDARY,
-        )
+        if self.mode == "429_mixed":
+            if token.endswith(":ratelimit-dead"):
+                return _FakeResp(
+                    429, '{"error": {"status": "RESOURCE_EXHAUSTED"}}')
+            if token.endswith(":ratelimit") and nth <= 2:
+                return _FakeResp(
+                    429, '{"error": {"status": "RESOURCE_EXHAUSTED"}}')
+        code, body = _single_outcome(token)
+        return _FakeResp(code, json.dumps(body))
 
 
 def _patch_fcm(fake_requests, token_calls):
@@ -206,18 +222,18 @@ def main():
         check("multicast stale are only unreg/invalid",
               all(t.endswith(":unreg") or t.endswith(":invalid")
                   for t in result["stale_tokens"]))
-        check("multicast 3 batch calls", len(fake.calls) == 3,
+        check("multicast one call per token", len(fake.calls) == 1200,
               f"got {len(fake.calls)}")
-        sizes = [
-            c["data"].decode("utf-8").count("POST /v1/projects/")
-            for c in fake.calls
-        ]
-        check("multicast batch sizes 500/500/200", sizes == [500, 500, 200],
-              f"got {sizes}")
-        check("multicast batch url", all(
-            c["url"] == "https://fcm.googleapis.com/batch" for c in fake.calls))
+        check("multicast single-send url", all(
+            c["url"] == "https://fcm.googleapis.com/v1/projects/"
+                        "test-project/messages:send"
+            for c in fake.calls))
         check("multicast data-only payload",
-              '"notification"' not in fake.calls[0]["data"].decode("utf-8"))
+              all("notification" not in (c["json"].get("message") or {})
+                  for c in fake.calls))
+        check("multicast sends every token once",
+              sorted(c["json"]["message"]["token"] for c in fake.calls)
+              == sorted(tokens))
 
         # --- ۲) توکن خالی: بدون هیچ تماس ---
         fake2 = FakeRequests("ok")
@@ -250,7 +266,8 @@ def main():
               f"got {result}")
         check("401 retry refreshes token once", len(token_calls3) == 2,
               f"got {len(token_calls3)}")
-        check("401 retry 2 http calls", len(fake3.calls) == 2)
+        check("401 retry 3 http calls (401 + ok + retry)",
+              len(fake3.calls) == 3, f"got {len(fake3.calls)}")
 
         # --- ۴) خطای HTTP کل بچ: بچ ناموفق کامل، بقیه ادامه می‌دهند ---
         fake4 = FakeRequests("http500")
@@ -266,13 +283,58 @@ def main():
                 p.stop()
         check("http500 all failed", result["sent"] == 0 and result["failed"] == 600,
               f"got {result}")
-        check("http500 still tries both batches", len(fake4.calls) == 2,
+        check("http500 still tries all tokens", len(fake4.calls) == 600,
               f"got {len(fake4.calls)}")
 
-        # --- ۵) تجزیه‌ی پاسخ ناقص: کسری ناموفق، نه stale ---
-        parsed = fcm_svc._parse_batch_response("garbage, no boundary", "x", 3)
-        check("malformed batch response all failed",
-              parsed == [(False, None)] * 3, f"got {parsed}")
+        # --- ۵) پاسخ ناقص: ۵۰۰ با بدنه‌ی غیر JSON → ناموفق، نه stale ---
+        fake5 = FakeRequests("garbage500")
+        token_calls5 = []
+        patches = _patch_fcm(fake5, token_calls5)
+        for p in patches:
+            p.start()
+        try:
+            result = fcm_svc.send_push_multicast(
+                ["tok-g1", "tok-g2:unreg"], "T", "B")
+        finally:
+            for p in patches:
+                p.stop()
+        check("garbage 500 all failed",
+              result["sent"] == 0 and result["failed"] == 2,
+              f"got {result}")
+        check("garbage 500 nothing stale",
+              result["stale_tokens"] == [], f"got {result}")
+
+        # --- ۵ب) ۴۲۹: همان توکن با تأخیر دوباره فرستاده می‌شود؛
+        # توکن همیشه-۴۲۹ ناموفق می‌ماند، نه حذف بی‌صدا ---
+        fake6 = FakeRequests("429_mixed")
+        token_calls6 = []
+        patches = _patch_fcm(fake6, token_calls6)
+        for p in patches:
+            p.start()
+        sleeps = []
+        try:
+            with mock.patch.object(
+                time, "sleep", side_effect=lambda s: sleeps.append(s)
+            ):
+                result = fcm_svc.send_push_multicast(
+                    ["tok-r:ratelimit", "tok-d:ratelimit-dead", "tok-ok"],
+                    "T", "B",
+                )
+        finally:
+            for p in patches:
+                p.stop()
+        check("429 recovered token sent",
+              result["sent"] == 2 and result["failed"] == 1,
+              f"got {result}")
+        check("429 dead token reported failed, not dropped",
+              result["total"] == 3 and result["failed"] == 1,
+              f"got {result}")
+        check("429 backoff sleeps 1 and 2 per token (order varies)",
+              sorted(sleeps) == [1, 1, 2, 2], f"got {sleeps}")
+        check("429 retried token 3 times",
+              sum(1 for c in fake6.calls
+                  if c["json"]["message"]["token"] == "tok-r:ratelimit") == 3,
+              f"got {len(fake6.calls)}")
 
         # --- ۶) dedupe: تازه‌ترین توکن هر کاربر ---
         _add_token(1, "tok-old-u1", now - datetime.timedelta(hours=2))

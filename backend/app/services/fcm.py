@@ -15,18 +15,24 @@ INVALID_ARGUMENT) حذف نمی‌شوند — فقط در stale_tokens برگر
 
 ارسال همگانی (رفع ۲۰۲۶-۱۲-۰۲): حلقه‌ی تک‌تک در send_push_to_tokens
 برای ۵٬۴۹۰ توکن ~۳۲ دقیقه طول می‌کشید و هر بار پشت تایم‌اوت nginx و
-gunicorn می‌مرد. FCM v1 اندپوینت multicast ندارد؛ معادل آن بچ
-multipart/mixed است (‎/batch، حداکثر ۵۰۰ زیر-درخواست در هر تماس):
-send_push_multicast توکن‌ها را در بچ‌های ۵۰۰تایی می‌فرستد (۵٬۴۹۰ توکن
-→ ۱۱ تماس). این تابع در تسک Celery صدا زده می‌شود، نه در ریکوئست.
-لاگ فقط شمارش است؛ مقدار هیچ توکن یا کلیدی لاگ/برگردانده نمی‌شود.
+gunicorn می‌مرد. FCM v1 اندپوینت multicast ندارد و ‎/batch آن هم
+مرده است (گوگل ۴۰۴ می‌دهد — آزمایش زنده‌ی ۲۰۲۶-۱۲-۰۲): پس
+send_push_multicast توکن‌ها را با ارسال‌های تکی موازی می‌فرستد
+(ThreadPoolExecutor روی یک requests.Session مشترک؛ ۵٬۴۹۰ توکن با
+۲۰ رشته‌ی هم‌زمان ~۹۰ ثانیه). این تابع در تسک Celery صدا زده
+می‌شود، نه در ریکوئست. در صورت ۴۰۱، access token یک بار تازه و همان
+توکن دوباره فرستاده می‌شود. در صورت ۴۲۹ (محدودیت نرخ)، همان توکن با
+تأخیر نمایی دوباره فرستاده می‌شود و هرگز بی‌صدا کنار گذاشته
+نمی‌شود — در شمارش failed می‌آید. لاگ فقط شمارش است؛ مقدار هیچ
+توکن یا کلیدی لاگ/برگردانده نمی‌شود.
 """
 
 import base64
 import json
 import logging
-import re
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import requests
 from flask import current_app
@@ -35,11 +41,13 @@ logger = logging.getLogger(__name__)
 
 _FCM_SCOPE = "https://www.googleapis.com/auth/firebase.messaging"
 _TOKEN_URL = "https://oauth2.googleapis.com/token"
-_FCM_BATCH_URL = "https://fcm.googleapis.com/batch"
-_FCM_BATCH_BOUNDARY = "chehre-fcm-batch"
 
-# سقف زیر-درخواست در هر تماس بچ FCM v1.
-FCM_BATCH_MAX_TOKENS = 500
+# رشته‌های موازی ارسال تکی FCM v1 (رفع ۲۰۲۶-۱۲-۰۲ — ‎/batch مرده است).
+FCM_PARALLEL_WORKERS = 20
+# تلاش دوباره‌ی همان توکن در ۴۲۹، با تأخیرهای زیر (ثانیه)؛ بعد از آن
+# ناموفق شمرده می‌شود، نه حذف بی‌صدا.
+FCM_429_MAX_ATTEMPTS = 3
+FCM_429_BACKOFFS = (1, 2)
 
 # حافظه‌ی موقت access token: (token, expires_at_epoch). انقضا ۵۵
 # دقیقه‌ای است تا کمی پیش از انقضای واقعی (۶۰ دقیقه) تازه شود.
@@ -145,166 +153,134 @@ def ensure_configured():
     _load_service_account()
 
 
-def _batch_body(project_id, tokens, title, body):
-    """بدنه‌ی multipart/mixed برای یک بچ (حداکثر ۵۰۰ توکن)."""
-    lines = []
-    for device_token in tokens:
-        payload = json.dumps(
-            {
+def _send_one_via(session, project_id, access_token, device_token, title, body):
+    """ارسال یک پیام data-only از راه session مشترک؛
+    (ok, error_status, http_status) برمی‌گرداند. خطای شبکه (False,
+    None, 0) است، نه استثنا — تا یک توکن، بقیه را نکشد."""
+    url = (
+        f"https://fcm.googleapis.com/v1/projects/{project_id}/messages:send"
+    )
+    try:
+        resp = session.post(
+            url,
+            headers={
+                "Authorization": f"Bearer {access_token}",
+                "Content-Type": "application/json",
+            },
+            json={
                 "message": {
                     "token": device_token,
                     "data": {"title": title, "body": body},
                 }
             },
-            ensure_ascii=False,
-        )
-        lines.append("--" + _FCM_BATCH_BOUNDARY)
-        lines.append("Content-Type: application/http")
-        lines.append("Content-Transfer-Encoding: binary")
-        lines.append("")
-        lines.append("POST /v1/projects/%s/messages:send" % project_id)
-        lines.append("Content-Type: application/json")
-        lines.append("Accept: application/json")
-        lines.append("")
-        lines.append(payload)
-    lines.append("--" + _FCM_BATCH_BOUNDARY + "--")
-    lines.append("")
-    return "\r\n".join(lines).encode("utf-8")
-
-
-def _parse_batch_response(text, boundary, expected):
-    """تجزیه‌ی پاسخ multipart بچ؛ فهرستی به‌اندازه‌ی expected از
-    (ok, error_status) برمی‌گرداند، به همان ترتیب درخواست. هر بخشِ
-    ناقص/نامعتبر ناموفق شمرده می‌شود (status=None، پس stale نیست)."""
-    if not text or not boundary:
-        return [(False, None)] * expected
-    results = []
-    for part in text.split("--" + boundary):
-        part = part.strip("\r\n")
-        if not part or part == "--":
-            continue
-        _, sep, rest = part.partition("\r\n\r\n")
-        if not sep:
-            _, sep, rest = part.partition("\n\n")
-        if not sep:
-            results.append((False, None))
-            continue
-        resp_head, sep2, resp_body = rest.partition("\r\n\r\n")
-        if not sep2:
-            resp_head, sep2, resp_body = rest.partition("\n\n")
-        if not sep2:
-            results.append((False, None))
-            continue
-        first_line = (resp_head.strip().splitlines() or [""])[0]
-        m = re.match(r"HTTP/\S+\s+(\d+)", first_line)
-        code = int(m.group(1)) if m else 0
-        if code == 200:
-            results.append((True, None))
-            continue
-        status = None
-        try:
-            status = (json.loads(resp_body).get("error") or {}).get("status")
-        except ValueError:
-            status = None
-        results.append((False, status))
-    if len(results) != expected:
-        # پاسخ ناقص/نامعتبر: کسری را ناموفق بشمار (نه stale).
-        results = (results + [(False, None)] * expected)[:expected]
-    return results
-
-
-def _send_batch(project_id, access_token, tokens, title, body):
-    """یک بچ (حداکثر ۵۰۰ توکن)؛ (sent, failed, stale_tokens) برمی‌گرداند.
-
-    اگر کل بچ ۴۰۱ بگیرد، None برمی‌گرداند تا فراخواننده access token را
-    تازه و همان بچ را دوباره بفرستد. هر خطای دیگرِ کل بچ (HTTP غیر ۲۰۰
-    یا شبکه)، همه‌ی توکن‌های بچ را ناموفق می‌شمارد تا ارسال ناقص پنهان
-    نماند؛ فراخواننده با بچ بعدی ادامه می‌دهد.
-    """
-    payload = _batch_body(project_id, tokens, title, body)
-    try:
-        resp = requests.post(
-            _FCM_BATCH_URL,
-            headers={
-                "Authorization": "Bearer %s" % access_token,
-                "Content-Type": "multipart/mixed; boundary=%s"
-                % _FCM_BATCH_BOUNDARY,
-            },
-            data=payload,
-            timeout=60,
+            timeout=15,
         )
     except requests.RequestException:
-        logger.warning("fcm batch request failed: tokens=%d", len(tokens))
-        return 0, len(tokens), []
-    if resp.status_code == 401:
-        return None
-    if resp.status_code != 200:
-        logger.warning(
-            "fcm batch http %d: tokens=%d", resp.status_code, len(tokens)
+        return False, None, 0
+    if resp.status_code == 200:
+        return True, None, resp.status_code
+    status = None
+    try:
+        status = (resp.json().get("error") or {}).get("status")
+    except ValueError:
+        status = None
+    return False, status, resp.status_code
+
+
+def _send_token_parallel(
+    session, project_id, token_holder, refresh_lock, creds,
+    device_token, title, body,
+):
+    """ارسال یک توکن در رشته‌ی موازی؛ (ok, error_status) برمی‌گرداند.
+
+    ۴۰۱: access token یک بار تازه و همان توکن دوباره فرستاده می‌شود
+    (قفل جلوی تازه‌کردن هم‌زمان چند رشته را می‌گیرد؛ فقط وقتی تازه
+    می‌شود که توکنِ در دست همان توکن کهنه باشد — وگرنه همان توکن
+    تازه‌شده را می‌گیرد). ۴۲۹: با تأخیر نمایی تا FCM_429_MAX_ATTEMPTS
+    تلاش می‌شود؛ بعد از آن ناموفق است، نه حذف بی‌صدا. هیچ استثنایی
+    از اینجا بیرون نمی‌آید تا یک توکن، کل ارسال را نکشد.
+    """
+    client_email, private_key = creds
+    try:
+        used_token = token_holder["token"]
+        ok, status, http_status = _send_one_via(
+            session, project_id, used_token, device_token, title, body
         )
-        return 0, len(tokens), []
-    boundary = None
-    m = re.search(
-        r"boundary=(?:\"([^\"]+)\"|([^;\s]+))",
-        resp.headers.get("Content-Type", ""),
-    )
-    if m:
-        boundary = m.group(1) or m.group(2)
-    per_token = _parse_batch_response(resp.text, boundary, len(tokens))
+        if ok:
+            return True, None
+        if http_status == 401:
+            with refresh_lock:
+                if token_holder["token"] == used_token:
+                    try:
+                        _invalidate_cached_token()
+                        token_holder["token"] = _get_access_token(
+                            client_email, private_key
+                        )
+                    except Exception:  # noqa: BLE001 — تازه‌کردن نشد؛ همان توکن ناموفق می‌ماند
+                        logger.warning("fcm token refresh failed")
+                        return False, status
+            ok, status, _ = _send_one_via(
+                session, project_id, token_holder["token"],
+                device_token, title, body,
+            )
+            return ok, status
+        if http_status == 429:
+            for delay in FCM_429_BACKOFFS:
+                time.sleep(delay)
+                ok, status, http_status = _send_one_via(
+                    session, project_id, token_holder["token"],
+                    device_token, title, body,
+                )
+                if ok or http_status != 429:
+                    return ok, status
+            return False, status
+        return False, status
+    except Exception:  # noqa: BLE001 — خطای غیرمنتظره‌ی یک توکن، بقیه را نمی‌کشد
+        logger.warning("fcm parallel send error for one token")
+        return False, None
+
+
+def send_push_multicast(tokens, title, body):
+    """ارسال پوش به فهرست توکن‌ها با ارسال‌های تکی موازی FCM v1.
+
+    خروجی مثل send_push_to_tokens است: {"sent", "failed", "total",
+    "stale_tokens"}. خطای یک توکن، بقیه را نمی‌کشد. در صورت ۴۰۱،
+    access token یک بار تازه و همان توکن دوباره فرستاده می‌شود؛ در
+    صورت ۴۲۹ همان توکن با تأخیر دوباره فرستاده می‌شود. مقدار هیچ
+    توکن یا کلیدی لاگ/برگردانده نمی‌شود (فقط شمارش).
+    """
+    tokens = list(tokens or [])
+    if not tokens:
+        return {"sent": 0, "failed": 0, "total": 0, "stale_tokens": []}
+    project_id, client_email, private_key = _load_service_account()
+    token_holder = {"token": _get_access_token(client_email, private_key)}
+    refresh_lock = threading.Lock()
+    with requests.Session() as session:
+        with ThreadPoolExecutor(max_workers=FCM_PARALLEL_WORKERS) as pool:
+            results = list(
+                pool.map(
+                    lambda tok: _send_token_parallel(
+                        session,
+                        project_id,
+                        token_holder,
+                        refresh_lock,
+                        (client_email, private_key),
+                        tok,
+                        title,
+                        body,
+                    ),
+                    tokens,
+                )
+            )
     sent = failed = 0
     stale_tokens = []
-    for device_token, (ok, status) in zip(tokens, per_token):
+    for device_token, (ok, status) in zip(tokens, results):
         if ok:
             sent += 1
         else:
             failed += 1
             if status in ("UNREGISTERED", "INVALID_ARGUMENT"):
                 stale_tokens.append(device_token)
-    return sent, failed, stale_tokens
-
-
-def send_push_multicast(tokens, title, body):
-    """ارسال پوش به فهرست توکن‌ها با بچ‌های ۵۰۰تایی FCM v1.
-
-    خروجی مثل send_push_to_tokens است: {"sent", "failed", "total",
-    "stale_tokens"}. خطای یک بچ، بچ‌های بعدی را نمی‌کشد؛ هر بچ ناموفق
-    کامل شمرده می‌شود. در صورت ۴۰۱، access token یک بار تازه و همان بچ
-    دوباره فرستاده می‌شود. مقدار هیچ توکن یا کلیدی لاگ/برگردانده
-    نمی‌شود (فقط شمارش).
-    """
-    tokens = list(tokens or [])
-    project_id, client_email, private_key = _load_service_account()
-    access_token = _get_access_token(client_email, private_key)
-    sent = failed = 0
-    stale_tokens = []
-    for start in range(0, len(tokens), FCM_BATCH_MAX_TOKENS):
-        batch = tokens[start : start + FCM_BATCH_MAX_TOKENS]
-        try:
-            outcome = _send_batch(project_id, access_token, batch, title, body)
-        except Exception:  # noqa: BLE001 — خطای غیرمنتظره‌ی یک بچ، بچ‌های بعدی را نمی‌کشد
-            logger.warning("fcm batch error: tokens=%d", len(batch))
-            failed += len(batch)
-            continue
-        if outcome is None:
-            # ۴۰۱: یک بار access token را تازه و همان بچ را دوباره بفرست؛
-            # ۴۰۱ دوم یعنی کل بچ ناموفق است.
-            _invalidate_cached_token()
-            try:
-                access_token = _get_access_token(client_email, private_key)
-                outcome = _send_batch(
-                    project_id, access_token, batch, title, body
-                )
-            except Exception:  # noqa: BLE001 — مثل بالا
-                logger.warning("fcm batch retry error: tokens=%d", len(batch))
-                failed += len(batch)
-                continue
-            if outcome is None:
-                failed += len(batch)
-                continue
-        b_sent, b_failed, b_stale = outcome
-        sent += b_sent
-        failed += b_failed
-        stale_tokens.extend(b_stale)
     logger.info(
         "fcm multicast done: total=%d sent=%d failed=%d stale=%d",
         len(tokens),
