@@ -8,6 +8,7 @@ from functools import wraps
 import jwt
 from flask import Blueprint, current_app, g, jsonify, request
 from sqlalchemy import func, or_
+from sqlalchemy.exc import IntegrityError
 from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.utils import secure_filename
 
@@ -486,21 +487,34 @@ def register_device_token():
     platform = body.get("platform") or "android"
     if not isinstance(platform, str):
         platform = "android"
-    row = AppDeviceToken.query.filter_by(token=token).first()
-    if row is None:
-        db.session.add(
-            AppDeviceToken(
-                user_id=g.user.id, token=token, platform=platform
+    # ثبت اتمی توکن: درج مستقیم؛ اگر توکن از قبل هست، همان ردیف به‌روز
+    # می‌شود. بررسیِ «اول بپرس بعد درج کن» مسابقه داشت: دو درخواست
+    # هم‌زمان هر دو «نیست» می‌دیدند و هر دو INSERT می‌زدند → خطای 1062
+    # روی uq_device_token (۵۲ بار از ۲۰۲۶-۱۲-۰۱). این‌جا بازنده‌ی مسابقه
+    # IntegrityError می‌گیرد، سشن را rollback می‌کند و ردیف موجود را
+    # به‌روز می‌کند؛ اگر برنده هنوز کامیت نکرده باشد، درج دوباره
+    # امتحان می‌شود (حداکثر ۳ بار).
+    for _attempt in range(3):
+        try:
+            db.session.add(
+                AppDeviceToken(
+                    user_id=g.user.id, token=token, platform=platform
+                )
             )
-        )
-    else:
-        # upsert بر اساس توکن: مالک و زمان به‌روزرسانی تازه می‌شود
-        # (حتی اگر همان کاربر دوباره ثبت کند).
-        row.user_id = g.user.id
-        row.platform = platform
-        row.updated_at = datetime.datetime.utcnow()
-    db.session.commit()
-    return jsonify({"ok": True})
+            db.session.commit()
+            return jsonify({"ok": True})
+        except IntegrityError:
+            db.session.rollback()
+        row = AppDeviceToken.query.filter_by(token=token).first()
+        if row is not None:
+            # upsert بر اساس توکن: مالک و زمان به‌روزرسانی تازه می‌شود
+            # (حتی اگر همان کاربر دوباره ثبت کند).
+            row.user_id = g.user.id
+            row.platform = platform
+            row.updated_at = datetime.datetime.utcnow()
+            db.session.commit()
+            return jsonify({"ok": True})
+    return jsonify({"error": "try again"}), 409
 
 
 @content_bp.get("/announcements")
