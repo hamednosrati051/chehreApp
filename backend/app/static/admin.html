@@ -463,6 +463,7 @@
       <button>ارسال پوش به همه</button>
     </form>
     <p id="n-result" class="muted"></p>
+    <div id="n-history"></div>
     <h3>اطلاعیه‌ی درون‌برنامه‌ای جدید</h3>
     <form class="grid" onsubmit="saveAnnouncement(event)">
       <input id="an-title" placeholder="عنوان" class="full" required>
@@ -1086,11 +1087,13 @@ async function loadPublicSettings(){ try { const ss = await api('/admin/settings
 
 async function loadNotifs(){ const rows = await api('/admin/announcements');
   $('an-list').innerHTML = rows.length ? `<table><tr><th>عنوان</th><th>متن</th><th>فعال</th><th>تاریخ</th><th></th></tr>` +
-    rows.map(a => `<tr><td>${esc(a.title)}</td><td>${esc(a.body)}</td><td>${a.active ? '✓' : '—'}</td><td class="muted">${esc(faDate(a.created_at))}</td><td><button class="small" onclick="toggleAnnouncement(${a.id}, ${!a.active})">${a.active ? 'غیرفعال' : 'فعال'}</button> <button class="small danger" onclick="delAnnouncement(${a.id})">حذف</button></td></tr>`).join('') + '</table>' : '<p class="muted">اطلاعیه‌ای نیست.</p>'; }
+    rows.map(a => `<tr><td>${esc(a.title)}</td><td>${esc(a.body)}</td><td>${a.active ? '✓' : '—'}</td><td class="muted">${esc(faDate(a.created_at))}</td><td><button class="small" onclick="toggleAnnouncement(${a.id}, ${!a.active})">${a.active ? 'غیرفعال' : 'فعال'}</button> <button class="small danger" onclick="delAnnouncement(${a.id})">حذف</button></td></tr>`).join('') + '</table>' : '<p class="muted">اطلاعیه‌ای نیست.</p>'; loadPushHistory(); }
 async function saveAnnouncement(e){ e.preventDefault(); try { await api('/admin/announcements', 'POST', {title: $('an-title').value.trim(), body: $('an-body').value.trim()}); setMsg('اطلاعیه ساخته شد.', true); $('an-title').value = ''; $('an-body').value = ''; loadNotifs(); } catch(err){ setMsg(err.message); } }
 async function toggleAnnouncement(id, on){ try { await api('/admin/announcements/' + id, 'PATCH', {active: on}); loadNotifs(); } catch(err){ setMsg(err.message); } }
 async function delAnnouncement(id){ if(!confirm('اطلاعیه حذف شود؟')) return; try { await api('/admin/announcements/' + id, 'DELETE'); loadNotifs(); } catch(err){ setMsg(err.message); } }
-async function sendPush(e){ e.preventDefault(); try { const r = await api('/admin/notifications/send', 'POST', {title: $('n-title').value.trim(), body: $('n-body').value.trim()}); $('n-result').textContent = 'ارسال شد: ' + r.sent + ' موفق، ' + r.failed + ' ناموفق، از مجموع ' + r.total + ' دستگاه.'; setMsg('پوش ارسال شد.', true); } catch(err){ $('n-result').textContent = 'خطا: ' + err.message; setMsg(err.message); } }
+async function sendPush(e){ e.preventDefault(); try { const r = await api('/admin/notifications/send', 'POST', {title: $('n-title').value.trim(), body: $('n-body').value.trim()}); $('n-result').textContent = 'ارسال در پس‌زمینه شروع شد؛ ' + r.total + ' دستگاه در صف است…'; setMsg('پوش در صف ارسال قرار گرفت.', true); pollPush(r.job_id); loadPushHistory(); } catch(err){ $('n-result').textContent = 'خطا: ' + err.message; setMsg(err.message); } }
+async function pollPush(jobId){ for(let i = 0; i < 120; i++){ await new Promise(r => setTimeout(r, 5000)); try { const s = await api('/admin/notifications/' + jobId); if(s.status === 'done' || s.status === 'failed'){ $('n-result').textContent = s.status === 'done' ? 'ارسال شد: ' + s.sent + ' موفق، ' + s.failed + ' ناموفق، از مجموع ' + s.total + ' دستگاه.' + (s.stale_removed ? ' (' + s.stale_removed + ' توکن کهنه پاک شد.)' : '') : 'ارسال ناموفق شد: ' + (s.error || ''); loadPushHistory(); return; } } catch(_){} } }
+async function loadPushHistory(){ try { const rows = await api('/admin/notifications'); $('n-history').innerHTML = rows.length ? `<table><tr><th>عنوان</th><th>وضعیت</th><th>موفق</th><th>ناموفق</th><th>مجموع</th><th>تاریخ</th></tr>` + rows.map(s => `<tr><td>${esc(s.title)}</td><td>${esc(s.status)}</td><td>${s.sent}</td><td>${s.failed}</td><td>${s.total}</td><td class="muted">${esc(faDate(s.created_at))}</td></tr>`).join('') + '</table>' : ''; } catch(_){} }
 
 bindSearch('w-search', 'w-list'); bindSearch('p-search', 'p-list');
 bindSearch('a-search', 'a-list');

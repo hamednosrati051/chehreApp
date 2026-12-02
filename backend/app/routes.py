@@ -3,6 +3,7 @@
 import datetime
 import os
 import random
+import uuid
 from functools import wraps
 
 import jwt
@@ -27,6 +28,7 @@ from .models import (
     AppImageLike,
     AppImageReport,
     AppModel,
+    AppNotificationSend,
     AppOtpCode,
     AppPricing,
     AppPurchase,
@@ -4797,31 +4799,82 @@ def admin_delete_announcement(ann_id):
     return jsonify({"ok": True})
 
 
+def _notification_send_admin(row):
+    return {
+        "job_id": row.job_id,
+        "title": row.title,
+        "body": row.body,
+        "total": row.total,
+        "sent": row.sent,
+        "failed": row.failed,
+        "stale_removed": row.stale_removed,
+        "status": row.status,
+        "error": row.error,
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+        "finished_at": row.finished_at.isoformat()
+        if row.finished_at
+        else None,
+    }
+
+
 @admin_bp.post("/admin/notifications/send")
 @require_admin
 def admin_send_notification():
+    # رفع ۲۰۲۶-۱۲-۰۲: ارسال همگانی دیگر در ریکوئست انجام نمی‌شود.
+    # حلقه‌ی تک‌تک برای ۵٬۴۹۰ توکن ~۳۲ دقیقه طول می‌کشید و هر بار پشت
+    # تایم‌اوت nginx/gunicorn می‌مرد. حالا روت فقط یک ردیف تاریخچه
+    # می‌سازد و تسک Celery را در صف free می‌گذارد (بچ‌های ۵۰۰تایی FCM)؛
+    # پاسخ ۲۰۲ با job_id است و ادمین وضعیت را از GET پایین می‌بیند.
+    # شکل درخواست (title/body) و محتوای پیام (data-only) عین قبل است.
     body = request.json or {}
     title = (body.get("title") or "").strip()
     text = (body.get("body") or "").strip()
     if not title or not text:
         return jsonify({"error": "title and body required"}), 400
-    tokens = [r.token for r in AppDeviceToken.query.all()]
+    # مثل قبل: اگر FCM پیکربندی نشده، همان‌جا ۵۰۳ بده، نه بعد از صف.
     try:
-        result = fcm_svc.send_push_to_tokens(tokens, title, text)
+        fcm_svc.ensure_configured()
     except fcm_svc.FcmNotConfigured:
         return jsonify({"error": "fcm_not_configured"}), 503
-    except Exception:
-        return jsonify({"error": "fcm send failed"}), 502
-    stale = result.get("stale_tokens") or []
-    if stale:
-        AppDeviceToken.query.filter(
-            AppDeviceToken.token.in_(stale)
-        ).delete(synchronize_session=False)
-    db.session.commit()
-    return jsonify(
-        {
-            "sent": result["sent"],
-            "failed": result["failed"],
-            "total": result["total"],
-        }
+    from .worker import FREE_QUEUE, celery_app, deduped_push_tokens
+
+    job_id = uuid.uuid4().hex
+    total = len(deduped_push_tokens())
+    row = AppNotificationSend(
+        job_id=job_id, title=title, body=text, total=total, status="queued"
     )
+    db.session.add(row)
+    db.session.commit()
+    try:
+        celery_app.send_task(
+            "app.worker.send_push_broadcast",
+            args=[job_id, title, text],
+            queue=FREE_QUEUE,
+        )
+    except Exception:
+        row.status = "failed"
+        row.error = "enqueue failed"
+        row.finished_at = datetime.datetime.utcnow()
+        db.session.commit()
+        return jsonify({"error": "fcm send failed"}), 502
+    return jsonify({"job_id": job_id, "status": "queued", "total": total}), 202
+
+
+@admin_bp.get("/admin/notifications/<job_id>")
+@require_admin
+def admin_notification_status(job_id):
+    row = AppNotificationSend.query.filter_by(job_id=job_id).first()
+    if not row:
+        return jsonify({"error": "notification not found"}), 404
+    return jsonify(_notification_send_admin(row))
+
+
+@admin_bp.get("/admin/notifications")
+@require_admin
+def admin_list_notifications():
+    rows = (
+        AppNotificationSend.query.order_by(AppNotificationSend.id.desc())
+        .limit(20)
+        .all()
+    )
+    return jsonify([_notification_send_admin(r) for r in rows])

@@ -2,6 +2,7 @@
 تا routes بدون چرخه‌ی import بتوانند با send_task صف بگذارند."""
 
 import datetime
+import logging
 import os
 import tempfile
 import time
@@ -41,6 +42,9 @@ celery_app.conf.task_queues = (
 celery_app.conf.task_routes = {
     "app.worker.process_image_job": {"queue": PAID_QUEUE},
     "app.worker.process_voice_job": {"queue": PAID_QUEUE},
+    # ارسال پوش همگانی روی صف free می‌رود تا نسل‌های پولی معطل نمانند
+    # (رفع ۲۰۲۶-۱۲-۰۲)؛ روت هم همین صف را صریح می‌دهد.
+    "app.worker.send_push_broadcast": {"queue": FREE_QUEUE},
 }
 
 
@@ -359,3 +363,104 @@ def process_voice_job(generation_id):
                     gen.error_message = (gen.error_message + " | refund failed")[:500]
         gen.completed_at = db.func.now()
         db.session.commit()
+
+
+def deduped_push_tokens():
+    """توکن‌های پوش، یکی به‌ازای هر کاربر — تازه‌ترین توکن هر کاربر.
+
+    مرتب‌سازی نزولی روی updated_at (و id برای تساوی ثانیه‌ای) و
+    نگه‌داشتن اولین توکن هر user_id. فقط شمارش لاگ می‌شود، نه مقدار
+    توکن. روت از همین تابع برای total استفاده می‌کند تا عدد صف و عدد
+    نهایی یکی باشد.
+    """
+    from .models import AppDeviceToken
+
+    seen = set()
+    tokens = []
+    rows = (
+        AppDeviceToken.query.order_by(
+            AppDeviceToken.updated_at.desc(), AppDeviceToken.id.desc()
+        ).all()
+    )
+    for row in rows:
+        if row.user_id in seen:
+            continue
+        seen.add(row.user_id)
+        tokens.append(row.token)
+    return tokens
+
+
+@celery_app.task(name="app.worker.send_push_broadcast")
+def send_push_broadcast(job_id, title, body):
+    """ارسال همگانی پوش در پس‌زمینه (رفع ۲۰۲۶-۱۲-۰۲).
+
+    روت فقط صف می‌گذارد؛ این تسک با بچ‌های ۵۰۰تایی FCM همه‌ی توکن‌ها را
+    می‌فرستد، پس هیچ تایم‌اوت nginx/gunicorn نمی‌تواند ارسال را بکشد.
+    پاک‌سازی توکن‌های کهنه حتی با شکست جزئی هم اجرا می‌شود (staleهای
+    بچ‌های موفق، جدا از بچ‌های ناموفق پاک می‌شوند). نتیجه در ردیف
+    AppNotificationSend ثبت می‌شود تا ادمین آن را ببیند.
+    """
+    logger = logging.getLogger(__name__)
+    from app import create_app
+
+    app = create_app()
+    with app.app_context():
+        from .extensions import db
+        from .models import AppDeviceToken, AppNotificationSend
+        from .services import fcm as fcm_svc
+
+        row = AppNotificationSend.query.filter_by(job_id=job_id).first()
+        if not row:
+            logger.warning("push broadcast: no history row for job")
+            return
+        row.status = "sending"
+        db.session.commit()
+        tokens = deduped_push_tokens()
+        result = None
+        error = None
+        try:
+            result = fcm_svc.send_push_multicast(tokens, title, body)
+        except fcm_svc.FcmNotConfigured:
+            error = "fcm_not_configured"
+        except Exception as exc:  # noqa: BLE001 — خطا در ردیف تاریخچه ثبت می‌شود
+            error = str(exc)[:500]
+        stale_removed = 0
+        if result:
+            stale = result.get("stale_tokens") or []
+            if stale:
+                try:
+                    stale_removed = (
+                        AppDeviceToken.query.filter(
+                            AppDeviceToken.token.in_(stale)
+                        ).delete(synchronize_session=False)
+                    )
+                except Exception:  # noqa: BLE001 — شکست پاک‌سازی، نتیجه‌ی ارسال را نمی‌پوشاند
+                    db.session.rollback()
+                    logger.warning(
+                        "push broadcast: stale cleanup failed: job=%s", job_id
+                    )
+                    stale_removed = 0
+        if result:
+            row.sent = result["sent"]
+            row.failed = result["failed"]
+            row.total = result["total"]
+        else:
+            row.sent = 0
+            row.failed = len(tokens)
+            row.total = len(tokens)
+        row.stale_removed = stale_removed
+        row.status = "failed" if error else "done"
+        if error:
+            row.error = error
+        row.finished_at = datetime.datetime.utcnow()
+        db.session.commit()
+        logger.info(
+            "push broadcast done: job=%s status=%s total=%d sent=%d "
+            "failed=%d stale_removed=%d",
+            job_id,
+            row.status,
+            row.total,
+            row.sent,
+            row.failed,
+            stale_removed,
+        )

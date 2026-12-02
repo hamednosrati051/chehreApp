@@ -464,6 +464,29 @@ class AppDeviceToken(db.Model):
     )
 
 
+class AppNotificationSend(db.Model):
+    """سابقه‌ی یک ارسال پوش همگانی (رفع ۲۰۲۶-۱۲-۰۲).
+
+    هر POST روی /admin/notifications/send یک ردیف می‌سازد و ارسال در
+    تسک Celery انجام می‌شود؛ ادمین با job_id وضعیت را می‌بیند.
+    status: queued → sending → done / failed. شمارش‌ها فقط عددند.
+    """
+
+    __tablename__ = "app_notification_sends"
+    id = db.Column(db.BigInteger, primary_key=True, autoincrement=True)
+    job_id = db.Column(db.String(64), unique=True, nullable=False)
+    title = db.Column(db.String(200), nullable=False)
+    body = db.Column(db.Text, nullable=False)
+    total = db.Column(db.Integer, default=0, nullable=False)
+    sent = db.Column(db.Integer, default=0, nullable=False)
+    failed = db.Column(db.Integer, default=0, nullable=False)
+    stale_removed = db.Column(db.Integer, default=0, nullable=False)
+    status = db.Column(db.String(20), default="queued", nullable=False)
+    error = db.Column(db.String(500), nullable=True)
+    created_at = db.Column(db.DateTime, server_default=db.func.now(), nullable=False)
+    finished_at = db.Column(db.DateTime, nullable=True)
+
+
 class AppAnnouncement(db.Model):
     """اطلاعیه‌ی درون‌برنامه‌ای (نمایش در اپ، بدون نیاز به پوش)."""
 
