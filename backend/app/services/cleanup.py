@@ -51,7 +51,7 @@ from . import zibal as zibal_svc
 log = logging.getLogger(__name__)
 
 CUTOFF_SETTING_KEY = "cleanup_free_images_cutoff"
-FREE_TTL = datetime.timedelta(hours=24)
+FREE_TTL = datetime.timedelta(hours=12)
 
 # هاست‌هایی که URL خروجی محلی با آن‌ها ساخته می‌شود (مثل حذف خروجی در
 # admin_delete_generation_output)؛ بقیه‌ی URLها محلی نیستند.
