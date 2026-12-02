@@ -477,6 +477,9 @@ class AppNotificationSend(db.Model):
     job_id = db.Column(db.String(64), unique=True, nullable=False)
     title = db.Column(db.String(200), nullable=False)
     body = db.Column(db.Text, nullable=False)
+    # ارسال تک‌کاربره (رفع ۲۰۲۶-۱۲-۰۲): NULL یعنی همگانی، وگرنه شناسه‌ی
+    # کاربر هدف — تسک فقط تازه‌ترین توکن همان کاربر را می‌فرستد.
+    target_user_id = db.Column(db.BigInteger, nullable=True)
     total = db.Column(db.Integer, default=0, nullable=False)
     sent = db.Column(db.Integer, default=0, nullable=False)
     failed = db.Column(db.Integer, default=0, nullable=False)

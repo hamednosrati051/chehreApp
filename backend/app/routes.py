@@ -4804,6 +4804,7 @@ def _notification_send_admin(row):
         "job_id": row.job_id,
         "title": row.title,
         "body": row.body,
+        "target_user_id": row.target_user_id,
         "total": row.total,
         "sent": row.sent,
         "failed": row.failed,
@@ -4836,19 +4837,54 @@ def admin_send_notification():
         fcm_svc.ensure_configured()
     except fcm_svc.FcmNotConfigured:
         return jsonify({"error": "fcm_not_configured"}), 503
-    from .worker import FREE_QUEUE, celery_app, deduped_push_tokens
+    # ارسال تک‌کاربره (رفع ۲۰۲۶-۱۲-۰۲): user_id یعنی فقط همان کاربر —
+    # هرگز بازگشت به فهرست همه‌ی توکن‌ها نیست. کاربر ناشناس → ۴۰۴ و
+    # هیچ ردیف/صفی ساخته نمی‌شود؛ کاربر بدون توکن → total 0 و تسک
+    # با total 0 تمام می‌شود، نه خطا.
+    raw_uid = body.get("user_id")
+    target_user_id = None
+    if raw_uid is not None and raw_uid != "":
+        if isinstance(raw_uid, bool) or (
+            isinstance(raw_uid, float) and not raw_uid.is_integer()
+        ):
+            return jsonify({"error": "user_id must be an integer"}), 400
+        try:
+            target_user_id = int(raw_uid)
+        except (TypeError, ValueError):
+            return jsonify({"error": "user_id must be an integer"}), 400
+        if target_user_id <= 0:
+            return jsonify({"error": "user_id must be an integer"}), 400
+        if AppUser.query.get(target_user_id) is None:
+            return jsonify({"error": "user not found"}), 404
+    from .worker import (
+        FREE_QUEUE,
+        celery_app,
+        deduped_push_tokens,
+        newest_token_for_user,
+    )
 
     job_id = uuid.uuid4().hex
-    total = len(deduped_push_tokens())
+    if target_user_id is not None:
+        total = len(newest_token_for_user(target_user_id))
+    else:
+        total = len(deduped_push_tokens())
     row = AppNotificationSend(
-        job_id=job_id, title=title, body=text, total=total, status="queued"
+        job_id=job_id,
+        title=title,
+        body=text,
+        target_user_id=target_user_id,
+        total=total,
+        status="queued",
     )
     db.session.add(row)
     db.session.commit()
+    task_args = [job_id, title, text]
+    if target_user_id is not None:
+        task_args.append(target_user_id)
     try:
         celery_app.send_task(
             "app.worker.send_push_broadcast",
-            args=[job_id, title, text],
+            args=task_args,
             queue=FREE_QUEUE,
         )
     except Exception:

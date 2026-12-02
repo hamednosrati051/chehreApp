@@ -390,11 +390,28 @@ def deduped_push_tokens():
     return tokens
 
 
-@celery_app.task(name="app.worker.send_push_broadcast")
-def send_push_broadcast(job_id, title, body):
-    """ارسال همگانی پوش در پس‌زمینه (رفع ۲۰۲۶-۱۲-۰۲).
+def newest_token_for_user(user_id):
+    """تازه‌ترین توکن پوش یک کاربر — حداکثر یک توکن.
 
-    روت فقط صف می‌گذارد؛ این تسک با بچ‌های ۵۰۰تایی FCM همه‌ی توکن‌ها را
+    برای ارسال تک‌کاربره: فقط همین یک توکن فرستاده می‌شود، نه همه‌ی
+    توکن‌های قدیمی کاربر. خالی یعنی کاربر توکنی ندارد.
+    """
+    from .models import AppDeviceToken
+
+    row = (
+        AppDeviceToken.query.filter_by(user_id=user_id)
+        .order_by(AppDeviceToken.updated_at.desc(), AppDeviceToken.id.desc())
+        .first()
+    )
+    return [row.token] if row else []
+
+
+@celery_app.task(name="app.worker.send_push_broadcast")
+def send_push_broadcast(job_id, title, body, target_user_id=None):
+    """ارسال پوش در پس‌زمینه (رفع ۲۰۲۶-۱۲-۰۲).
+
+    همگانی (target_user_id=None) یا تک‌کاربره (فقط تازه‌ترین توکن آن
+    کاربر). روت فقط صف می‌گذارد؛ این تسک با بچ‌های ۵۰۰تایی FCM
     می‌فرستد، پس هیچ تایم‌اوت nginx/gunicorn نمی‌تواند ارسال را بکشد.
     پاک‌سازی توکن‌های کهنه حتی با شکست جزئی هم اجرا می‌شود (staleهای
     بچ‌های موفق، جدا از بچ‌های ناموفق پاک می‌شوند). نتیجه در ردیف
@@ -415,7 +432,10 @@ def send_push_broadcast(job_id, title, body):
             return
         row.status = "sending"
         db.session.commit()
-        tokens = deduped_push_tokens()
+        if target_user_id is not None:
+            tokens = newest_token_for_user(target_user_id)
+        else:
+            tokens = deduped_push_tokens()
         result = None
         error = None
         try:
