@@ -114,15 +114,25 @@ def _cost_usd_from_usage(usage):
         return None
 
 
-def _secondary_gift_model(gen):
-    """مدل هدیه‌ی دوم (fallback) برای نسل‌های هدیه: فقط وقتی نسل هدیه است
-    (در دفتر سکه سطر spend ندارد) و تنظیم gift_image_model_id_2 به یک مدل
-    ویرایش تصویر فعالِ متفاوت از مدل فعلی اشاره می‌کند. نسل‌های پولی
-    fallback ندارند (به مدل رایگان نمی‌روند)."""
+_GIFT_MODEL_SETTING_KEYS = (
+    "gift_image_model_id",
+    "gift_image_model_id_2",
+    "gift_image_model_id_3",
+    "gift_image_model_id_4",
+    "gift_image_model_id_5",
+)
+
+
+def _gift_models_chain(gen):
+    """زنجیره‌ی مدل‌های هدیه برای نسل‌های هدیه، به ترتیب اسلات ۱ تا ۵:
+    فقط وقتی نسل هدیه است (در دفتر سکه سطر spend ندارد)؛ هر اسلات
+    خالی/نامعتبر/غیرفعال/غیر edit_image رد می‌شود و تکراری‌ها فقط
+    یک‌بار می‌آیند. نسل‌های پولی [] برمی‌گردانند (fallback خودشان
+    را دارند — _secondary_paid_model)."""
     from .models import AppCoinLedger, AppModel, AppSetting
 
     if gen.kind != "image":
-        return None
+        return []
     spent = (
         AppCoinLedger.query.filter_by(
             user_id=gen.user_id,
@@ -132,25 +142,30 @@ def _secondary_gift_model(gen):
         ).first()
     )
     if spent is not None:
-        return None
-    row = AppSetting.query.get("gift_image_model_id_2")
-    if row is None:
-        return None
-    try:
-        mid = int(str(row.value).strip())
-    except (TypeError, ValueError):
-        return None
-    if mid == gen.model_id:
-        return None
-    m = AppModel.query.get(mid)
-    if not m or m.kind != "image" or m.capability != "edit_image" or not m.is_active:
-        return None
-    return m
+        return []
+    chain = []
+    seen = set()
+    for key in _GIFT_MODEL_SETTING_KEYS:
+        row = AppSetting.query.get(key)
+        if row is None:
+            continue
+        try:
+            mid = int(str(row.value).strip())
+        except (TypeError, ValueError):
+            continue
+        if mid in seen:
+            continue
+        m = AppModel.query.get(mid)
+        if not m or m.kind != "image" or m.capability != "edit_image" or not m.is_active:
+            continue
+        seen.add(mid)
+        chain.append(m)
+    return chain
 
 
 def _secondary_paid_model(gen):
     """مدل پولی دوم (fallback) برای نسل‌های پولی (v19، item 7 — آینه‌ی
-    _secondary_gift_model): فقط وقتی نسل پولی است (در دفتر سکه سطر
+    زنجیره‌ی مدل‌های هدیه): فقط وقتی نسل پولی است (در دفتر سکه سطر
     spend دارد) و تنظیم main_image_model_id_2 به یک مدل ویرایش تصویر
     فعالِ متفاوت از مدل فعلی اشاره می‌کند. نسل‌های هدیه اینجا
     نمی‌آیند (fallback خودشان را دارند) و نسل پولی هرگز به مدل
@@ -264,17 +279,34 @@ def process_image_job(generation_id):
                 try:
                     out = image_svc.edit_image(model, local, world.hidden_prompt)
                 except Exception:
-                    # هدیه: اگر مدل رایگان اول خطا داد، مدل رایگان دوم را
-                    # امتحان کن؛ پولی: اگر مدل اصلی خطا داد، مدل پولی دوم
-                    # را امتحان کن (v19)؛ اگر آن هم نشد، نسل ناموفق
-                    # می‌شود (مثل قبل) و رزرو برمی‌گردد.
-                    fallback = _secondary_gift_model(gen) or _secondary_paid_model(gen)
-                    if fallback is None:
+                    # هدیه: زنجیره‌ی مدل‌های هدیه (اسلات ۱ تا ۵) را به
+                    # ترتیب امتحان کن — مدلی که همین‌الان خطا داد رد
+                    # می‌شود؛ پولی: مدل پولی دوم (v19)؛ اگر هیچ‌کدام
+                    # نشد، نسل ناموفق می‌شود (مثل قبل) و رزرو برمی‌گردد.
+                    candidates = [
+                        c
+                        for c in _gift_models_chain(gen)
+                        if c.id != gen.model_id
+                    ]
+                    if not candidates:
+                        paid = _secondary_paid_model(gen)
+                        if paid is not None:
+                            candidates = [paid]
+                    if not candidates:
                         raise
-                    gen.model_id = fallback.id
-                    out = image_svc.edit_image(
-                        fallback, local, world.hidden_prompt
-                    )
+                    out = None
+                    last_exc = None
+                    for cand in candidates:
+                        gen.model_id = cand.id
+                        try:
+                            out = image_svc.edit_image(
+                                cand, local, world.hidden_prompt
+                            )
+                            break
+                        except Exception as e:  # noqa: BLE001
+                            last_exc = e
+                    if out is None:
+                        raise last_exc
             finally:
                 os.unlink(local)
             # کرونِ تولیدهای کهنه ممکن است وسط تماسِ کند با پرووایدر این

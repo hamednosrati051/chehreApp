@@ -20,6 +20,7 @@
   button.gold{background:#E8B84B; color:#222;}
   button.danger{background:#c0392b;}
   button.small{padding:4px 10px; font-size:13px;}
+  button:disabled{opacity:.4; cursor:default;}
   #tabs{display:flex; gap:8px; flex-wrap:wrap; margin:16px 0;}
   #tabs button{background:#1e293b; color:#93c5fd; border:1px solid #1D6FE0;}
   #tabs button.on{background:#1D6FE0; color:#fff;}
@@ -222,8 +223,12 @@
     <form class="grid" onsubmit="saveModelRoles(event)">
       <label>مدل اصلی (پولی‌ها): <select id="m-main"></select></label>
       <label>مدل پولی دوم (اگر مدل اصلی خطا داد): <select id="m-main2"></select></label>
-      <label>مدل هدیه (هدیه ورود و رایگان): <select id="m-gift"></select></label>
-      <label>مدل هدیه دوم (اگر اولی خطا داد): <select id="m-gift2"></select></label>
+      <div class="full">
+        <p style="margin:0 0 8px">مدل‌های هدیه — به ترتیب (اگر یکی خطا داد، بعدی امتحان می‌شود):</p>
+        <div id="gift-chain"></div>
+        <p class="muted">برای اضافه‌کردن، روی یک مدل بزنید (حداکثر ۵ تا):</p>
+        <div id="gift-add" style="display:flex; flex-wrap:wrap; gap:6px"></div>
+      </div>
       <button>ذخیره مدل‌ها</button>
     </form>
     <form class="grid" onsubmit="saveModel(event)">
@@ -826,19 +831,32 @@ async function loadModels(){ models = await api('/admin/models');
 async function loadModelRoles(){ const opts = models.filter(m => m.kind === 'image' && m.capability === 'edit_image' && m.is_active).map(m => `<option value="${m.id}">${m.id} — ${esc(m.name)} (${esc(m.provider_model_name || '')})</option>`).join('');
   $('m-main').innerHTML = '<option value="">— پیش‌فرض —</option>' + opts;
   $('m-main2').innerHTML = '<option value="">— ندارد —</option>' + opts;
-  $('m-gift').innerHTML = '<option value="">— مثل مدل اصلی —</option>' + opts;
-  $('m-gift2').innerHTML = '<option value="">— ندارد —</option>' + opts;
+  giftChain = [];
   try { const ss = await api('/admin/settings'); const gm = {}; ss.forEach(s => gm[s.key] = s.value);
     if (gm.main_image_model_id) $('m-main').value = gm.main_image_model_id;
     if (gm.main_image_model_id_2) $('m-main2').value = gm.main_image_model_id_2;
-    if (gm.gift_image_model_id) $('m-gift').value = gm.gift_image_model_id;
-    if (gm.gift_image_model_id_2) $('m-gift2').value = gm.gift_image_model_id_2;
-  } catch(_){} }
+    GIFT_KEYS.forEach(k => { if (gm[k]) { const id = +gm[k]; if (!giftChain.includes(id)) giftChain.push(id); } });
+  } catch(_){}
+  renderGiftChain(); }
+let giftChain = [];
+const GIFT_KEYS = ['gift_image_model_id', 'gift_image_model_id_2', 'gift_image_model_id_3', 'gift_image_model_id_4', 'gift_image_model_id_5'];
+function giftModelLabel(id){ const m = models.find(x => x.id === id); return m ? `${m.id} — ${m.name} (${m.provider_model_name || ''})` : `${id} — (نامشخص)`; }
+function renderGiftChain(){
+  $('gift-chain').innerHTML = giftChain.length ? giftChain.map((id, i) =>
+    `<div style="display:flex; align-items:center; gap:8px; padding:6px 0; border-bottom:1px solid #334155"><b>${i + 1}.</b><span style="flex:1">${esc(giftModelLabel(id))}</span><button type="button" class="small" ${i === 0 ? 'disabled' : ''} onclick="giftMove(${i}, -1)">↑</button><button type="button" class="small" ${i === giftChain.length - 1 ? 'disabled' : ''} onclick="giftMove(${i}, 1)">↓</button><button type="button" class="small danger" onclick="giftRemove(${i})">✕</button></div>`).join('') : '<p class="muted">هنوز مدلی انتخاب نشده — مثل مدل اصلی استفاده می‌شود.</p>';
+  const avail = models.filter(m => m.kind === 'image' && m.capability === 'edit_image' && m.is_active && !giftChain.includes(m.id));
+  $('gift-add').innerHTML = giftChain.length >= 5 ? '<span class="muted">۵ مدل انتخاب شده.</span>' :
+    (avail.length ? avail.map(m => `<button type="button" class="small" onclick="giftAdd(${m.id})">+ ${esc(m.name)}</button>`).join('') : '<span class="muted">مدل دیگری نیست.</span>');
+}
+function giftAdd(id){ if (giftChain.length < 5 && !giftChain.includes(id)) { giftChain.push(id); renderGiftChain(); } }
+function giftRemove(i){ giftChain.splice(i, 1); renderGiftChain(); }
+function giftMove(i, d){ const j = i + d; if (j < 0 || j >= giftChain.length) return; const t = giftChain[i]; giftChain[i] = giftChain[j]; giftChain[j] = t; renderGiftChain(); }
 async function saveModelRoles(e){ e.preventDefault(); try {
   await api('/admin/settings', 'PATCH', {key: 'main_image_model_id', value: $('m-main').value});
   await api('/admin/settings', 'PATCH', {key: 'main_image_model_id_2', value: $('m-main2').value});
-  await api('/admin/settings', 'PATCH', {key: 'gift_image_model_id', value: $('m-gift').value});
-  await api('/admin/settings', 'PATCH', {key: 'gift_image_model_id_2', value: $('m-gift2').value});
+  for (let i = 0; i < 5; i++) {
+    await api('/admin/settings', 'PATCH', {key: GIFT_KEYS[i], value: giftChain[i] != null ? String(giftChain[i]) : ''});
+  }
   setMsg('مدل اصلی، مدل پولی دوم و مدل‌های هدیه ذخیره شد.', true); loadModels();
 } catch(err){ setMsg(err.message); } }
 function editModel(m){ editingModel = m.id; $('m-name').value = m.name; $('m-slug').value = m.slug || ''; $('m-provider').value = m.provider; $('m-ptype').value = m.provider_type || 'openai_compat'; $('m-pname').value = m.provider_model_name || ''; $('m-cap').value = m.capability; $('m-pricing').value = m.pricing_type || 'image_count'; $('m-tok').value = m.tokenizer_encoding || ''; $('m-desc').value = m.description || ''; $('m-cap1').value = m.default_max_output_tokens ?? ''; $('m-cap2').value = m.max_prompt_chars ?? ''; $('m-cap3').value = m.max_history_messages ?? ''; $('m-cap4').value = m.max_history_tokens ?? ''; $('m-base').value = m.base_url || ''; $('m-key').value = ''; $('m-act').checked = m.is_active; window.scrollTo(0, 0); }

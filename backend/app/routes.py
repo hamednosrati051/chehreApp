@@ -3671,6 +3671,9 @@ def admin_update_settings():
         "main_image_model_id",
         "gift_image_model_id",
         "gift_image_model_id_2",
+        "gift_image_model_id_3",
+        "gift_image_model_id_4",
+        "gift_image_model_id_5",
         "main_image_model_id_2",
     ):
         # نقش‌های مدل فقط id یک مدل ویرایش تصویر فعال را می‌پذیرند؛
