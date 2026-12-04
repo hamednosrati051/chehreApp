@@ -3818,6 +3818,14 @@ def admin_get_user(user_id):
         .order_by(AppGallery.id.desc())
         .all()
     )
+    # نشست‌ها: ردیف‌های توکن دستگاه کاربر (مقدار توکن هرگز برگردانده
+    # نمی‌شود)؛ updated_at یعنی آخرین باز شدن اپ، چون اپ در هر اجرا
+    # توکنش را دوباره ثبت می‌کند.
+    sessions = (
+        AppDeviceToken.query.filter_by(user_id=u.id)
+        .order_by(AppDeviceToken.updated_at.desc())
+        .all()
+    )
     # ردیف‌های مرده پنهان می‌شوند (مثل نگارخانه‌ی عمومی).
     if not current_app.config.get("S3_ENDPOINT"):
         gens = [
@@ -3874,6 +3882,14 @@ def admin_get_user(user_id):
                     "published_in_app": bool(r.published_in_app),
                 }
                 for r in gallery
+            ],
+            "sessions": [
+                {
+                    "platform": s.platform,
+                    "created_at": s.created_at.isoformat() if s.created_at else None,
+                    "updated_at": s.updated_at.isoformat() if s.updated_at else None,
+                }
+                for s in sessions
             ],
         }
     )
