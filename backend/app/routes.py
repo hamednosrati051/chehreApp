@@ -31,6 +31,7 @@ from .models import (
     AppNotificationSend,
     AppOtpCode,
     AppPricing,
+    AppPromptBlocklist,
     AppPurchase,
     AppSetting,
     AppSinger,
@@ -101,6 +102,15 @@ def _default_image_coins():
 def _entry_gift_enabled():
     """هدیه‌ی ورود برای کاربران جدید؛ از app_settings وگرنه روشن (رفتار فعلی)."""
     row = AppSetting.query.get("entry_gift_enabled")
+    if row is None:
+        return True
+    return str(row.value).strip().lower() not in ("0", "false", "no", "off")
+
+
+def _prompt_filter_enabled():
+    """فیلتر کلمات غیرمجاز پرامپت سفارشی روشن است؟ (کلید
+    prompt_filter_enabled در app_settings؛ نبودن کلید یعنی روشن)."""
+    row = AppSetting.query.get("prompt_filter_enabled")
     if row is None:
         return True
     return str(row.value).strip().lower() not in ("0", "false", "no", "off")
@@ -3738,6 +3748,97 @@ def admin_update_settings():
         db.session.add(row)
     db.session.commit()
     return jsonify({"key": row.key, "value": row.value})
+
+
+# ---------------- admin: prompt blocklist ----------------
+# کلمات غیرمجاز پرامپت سفارشی (بخش «عکس سفارشی») + کلید خاموش‌کن
+# سراسری prompt_filter_enabled. تطبیق در
+# app.services.prompt_filter است؛ اینجا فقط مدیریت لیست است.
+
+
+def _blocklist_admin(row):
+    return {
+        "id": row.id,
+        "phrase": row.phrase,
+        "is_active": row.is_active,
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+    }
+
+
+@admin_bp.get("/admin/prompt-blocklist")
+@require_admin
+def admin_list_prompt_blocklist():
+    rows = (
+        AppPromptBlocklist.query.order_by(
+            AppPromptBlocklist.created_at.desc(), AppPromptBlocklist.id.desc()
+        ).all()
+    )
+    return jsonify([_blocklist_admin(r) for r in rows])
+
+
+@admin_bp.post("/admin/prompt-blocklist")
+@require_admin
+def admin_add_prompt_blocklist():
+    from .services.prompt_filter import normalize_text
+
+    body = request.json or {}
+    phrase = (body.get("phrase") or "").strip()
+    if not phrase:
+        return jsonify({"error": "phrase required"}), 400
+    if len(phrase) > 255:
+        return jsonify({"error": "phrase too long"}), 400
+    # تکراری یعنی همان عبارت یا صورت نرمال‌شده‌ی آن (مثلاً «سكس» با
+    # کاف عربی، همان «سکس» است)؛ وگرنه لیست با شکل‌های دست‌کاری‌شده
+    # پر می‌شود.
+    norm = normalize_text(phrase)
+    for row in AppPromptBlocklist.query.all():
+        if normalize_text(row.phrase) == norm:
+            return jsonify({"error": "phrase already exists"}), 400
+    row = AppPromptBlocklist(phrase=phrase, is_active=True)
+    db.session.add(row)
+    try:
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        return jsonify({"error": "phrase already exists"}), 400
+    return jsonify(_blocklist_admin(row)), 201
+
+
+@admin_bp.delete("/admin/prompt-blocklist/<int:row_id>")
+@require_admin
+def admin_delete_prompt_blocklist(row_id):
+    row = AppPromptBlocklist.query.get(row_id)
+    if not row:
+        return jsonify({"error": "not found"}), 404
+    db.session.delete(row)
+    db.session.commit()
+    return jsonify({"ok": True})
+
+
+@admin_bp.get("/admin/prompt-filter")
+@require_admin
+def admin_get_prompt_filter():
+    return jsonify({"enabled": _prompt_filter_enabled()})
+
+
+@admin_bp.put("/admin/prompt-filter")
+@require_admin
+def admin_put_prompt_filter():
+    body = request.json or {}
+    if "enabled" not in body:
+        return jsonify({"error": "enabled required"}), 400
+    enabled = bool(body.get("enabled"))
+    row = AppSetting.query.get("prompt_filter_enabled")
+    if row:
+        row.value = "1" if enabled else "0"
+    else:
+        db.session.add(
+            AppSetting(
+                key="prompt_filter_enabled", value="1" if enabled else "0"
+            )
+        )
+    db.session.commit()
+    return jsonify({"enabled": enabled})
 
 
 # ---------------- admin: users ----------------

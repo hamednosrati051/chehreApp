@@ -1,0 +1,172 @@
+# ChehreSaz prompt-blocklist seed phrases (163 total)
+# Part 1: Nourai ACTIVE PromptBlocklist phrases, copied read-only 2026-12-05 (131)
+# Part 2: additions for image prompts (32) — clearly-bad terms only.
+# NOTE: "cum" and "anal" deliberately NOT added — as ASCII substrings they
+# would false-positive on "document"/"cucumber" and "analysis"/"analogy".
+# "strip" not added (hits "stripes"). "بکن" not added (innocent verb form).
+# One phrase per line. Matching normalizes (NFKC, Arabic->Persian chars,
+# ZWNJ/tatweel/diacritics stripped), so ZWNJ presence in a phrase is irrelevant.
+kill
+loser
+حرامزاده
+آلت
+بمب
+gun
+escort
+بیناموس
+شراب
+moron
+جنگ
+breast
+bastard
+adultery
+fuck
+bet
+همجنس‌گرا
+کودن
+زنا
+hate
+دروغگو
+suicide
+cannabis
+slut
+خودارضایی
+knife
+پورن
+transgender
+dumb
+retarded
+دزد
+motherfucker
+beer
+تریاک
+دخول
+چاپلوس
+جانی
+کلاهبردار
+تجاوز
+کسکش
+opium
+هروئین
+بی‌غیرت
+murder
+بزدل
+نامرد
+رذل
+شرط‌بندی
+عریان
+استمنا
+bomb
+marijuana
+cocaine
+مشروب
+جنده
+ماریجوانا
+whore
+vagina
+حشیش
+stupid
+alcohol
+آزار جنسی
+ترنس
+naked
+باسن
+گی
+cunt
+خودکشی
+gambling
+فحشا
+الکل
+erotic
+liar
+قمار
+نجس
+مساحقه
+حرومزاده
+orgasm
+shit
+prostitute
+bitch
+asshole
+قحبه
+تروریست
+ارگاسم
+meth
+rape
+زنازاده
+pornography
+لزبین
+واژن
+cheat
+scam
+weapon
+روسپی
+wine
+شهوانی
+terrorist
+سکس
+weed
+dickhead
+war
+penis
+مادرجنده
+thief
+gay
+masturbation
+sex
+لواط
+لخت
+idiot
+porn
+vodka
+lesbian
+sexual
+nude
+اروتیک
+heroin
+سینه زن
+موشعلی
+موش علی
+کیر
+دودول
+شمبول
+کس
+tits
+boob
+pussy
+boobs
+cock
+کص
+# Part 2 additions (32)
+سکسی
+برهنه
+رابطه جنسی
+پستان
+انزال
+تحریک جنسی
+کون
+ممه
+جق
+لاشی
+گاییدن
+ساک زدن
+قتل
+اسلحه
+تفنگ
+چاقو
+پدوفیل
+زنا با محارم
+sexy
+hardcore
+blowjob
+xxx
+nsfw
+hentai
+bdsm
+undress
+topless
+bottomless
+fetish
+incest
+pedophile
+molest

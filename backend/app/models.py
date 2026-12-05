@@ -514,3 +514,18 @@ class AppAdminUser(db.Model):
     password_hash = db.Column(db.String(255), nullable=False)
     is_active = db.Column(db.Boolean, default=True, nullable=False)
     created_at = db.Column(db.DateTime, server_default=db.func.now(), nullable=False)
+
+
+class AppPromptBlocklist(db.Model):
+    """کلمات/عبارت‌های غیرمجاز در پرامپت سفارشی کاربر (بخش «عکس سفارشی»).
+
+    ادمین از پنل مدیریت می‌کند؛ تطبیق در
+    app.services.prompt_filter انجام می‌شود (مثل طراحی نورا، ولی
+    جدول و تنظیمات خودِ این اپ — هیچ اشتراکی با نورا نیست).
+    """
+
+    __tablename__ = "app_prompt_blocklist"
+    id = db.Column(db.BigInteger, primary_key=True, autoincrement=True)
+    phrase = db.Column(db.String(255), unique=True, nullable=False)
+    is_active = db.Column(db.Boolean, default=True, nullable=False)
+    created_at = db.Column(db.DateTime, server_default=db.func.now(), nullable=False)

@@ -127,6 +127,7 @@
     <button data-tab="users" onclick="showTab('users')">کاربران</button>
     <button data-tab="admins" onclick="showTab('admins')">ادمین‌ها</button>
     <button data-tab="settings" onclick="showTab('settings')">تنظیمات</button>
+    <button data-tab="blocklist" onclick="showTab('blocklist')">کلمات غیرمجاز</button>
     <button data-tab="notifs" onclick="showTab('notifs')">اعلان‌ها</button>
   </div>
 
@@ -458,6 +459,21 @@
     <p class="muted">image_coin_price = قیمت پیش‌فرض هر تصویر (سکه) برای دنیاهای جدید. entry_gift_enabled = هدیه‌ی ورود برای کاربران جدید (۱ = فعال، ۰ = غیرفعال؛ نبودن کلید یعنی فعال). sms_login_disabled = ورود با پیامک خاموش (۱ = خاموش، ۰ = روشن؛ نبودن کلید یعنی روشن).</p>
   </section>
 
+  <section id="blocklist">
+    <h2>کلمات غیرمجاز</h2>
+    <p class="muted">فیلتر پرامپت سفارشی (بخش «عکس سفارشی»): اگر پرامپت کاربر یکی از این کلمه‌ها را داشته باشد، پیش از رزرو سکه رد می‌شود. حروف عربی، نیم‌فاصله، تطویل و اعراب در تطبیق نادیده گرفته می‌شوند؛ کلمه‌های فارسیِ بی‌گناه که زیررشته‌ی ممنوع دارند پرچم نمی‌خورند.</p>
+    <form class="grid" onsubmit="savePromptFilterToggle(event)">
+      <label><input type="checkbox" id="pb-enabled" checked> فیلتر کلمات غیرمجاز فعال باشد (خاموش = هیچ پرامپتی رد نمی‌شود)</label>
+      <button>ذخیره فیلتر</button>
+    </form>
+    <form class="grid" onsubmit="saveBlocklistPhrase(event)">
+      <input id="pb-phrase" placeholder="کلمه یا عبارت جدید (مثلا سکس)" required>
+      <button>اضافه کردن</button>
+    </form>
+    <input id="pb-search" class="search" placeholder="جستجو در کلمات غیرمجاز…">
+    <div id="pb-list"></div>
+  </section>
+
   <section id="notifs">
     <h2>اعلان‌ها</h2>
     <h3>ارسال پوش‌نوتیفیکیشن</h3>
@@ -697,7 +713,7 @@ function showTab(tab){
   document.querySelectorAll('section').forEach(s => s.classList.toggle('on', s.id === tab));
   ({worlds: loadWorlds, trends: loadTrends, fresh: loadFresh, cats: loadCats, packs: loadPacks, models: loadModels,
     purchases: loadPurchases, verify: loadVerifyAttempts, stale: loadStale, reports: loadReports, tickets: loadTickets, gallery: loadGallery, ghist: loadGhist, gens: loadGens, inputs: loadInputs, users: loadUsers, admins: loadAdmins,
-    settings: loadSettings, notifs: loadNotifs})[tab]?.().catch(e => setMsg(e.message));
+    settings: loadSettings, blocklist: loadBlocklist, notifs: loadNotifs})[tab]?.().catch(e => setMsg(e.message));
 }
 
 let cats = [], models = [], editingWorld = null, editingPack = null, editingCat = null, editingModel = null;
@@ -1026,6 +1042,14 @@ async function saveMyketBazaarToggle(e){ e.preventDefault(); try { await api('/a
 async function saveMyketSmsToggle(e){ e.preventDefault(); try { await api('/admin/settings', 'PATCH', {key: 'myket_sms_login_disabled', value: $('s-myket-sms').checked ? '1' : '0'}); setMsg('تنظیم ورود با پیامک (مایکت) ذخیره شد.', true); loadSettings(); } catch(err){ setMsg(err.message); } }
 async function saveMinVersion(e){ e.preventDefault(); try { await api('/admin/settings', 'PATCH', {key: 'min_app_version_code', value: $('s-minver').value.trim()}); setMsg('حداقل نسخه (بازار) ذخیره شد.', true); loadSettings(); } catch(err){ setMsg(err.message); } }
 async function saveMyketMinVersion(e){ e.preventDefault(); try { await api('/admin/settings', 'PATCH', {key: 'min_app_version_code_myket', value: $('s-myket-minver').value.trim()}); setMsg('حداقل نسخه (مایکت) ذخیره شد.', true); loadSettings(); } catch(err){ setMsg(err.message); } }
+async function loadBlocklist(){ const f = await api('/admin/prompt-filter'); $('pb-enabled').checked = !!f.enabled;
+  const rows = await api('/admin/prompt-blocklist');
+  $('pb-list').innerHTML = rows.length ? `<table><tr><th>عبارت</th><th>فعال</th><th>ساخته‌شده</th><th></th></tr>` +
+    rows.map(r => `<tr><td>${esc(r.phrase)}</td><td>${r.is_active ? '✓' : '—'}</td><td class="muted">${esc(faDate(r.created_at))}</td><td><button class="small danger" onclick="delBlocklistPhrase(${r.id})">حذف</button></td></tr>`).join('') + '</table>' + `<p class="muted">${rows.length} عبارت</p>` : '<p class="muted">کلمه‌ای نیست.</p>';
+  applyFilter('pb-list'); }
+async function savePromptFilterToggle(e){ e.preventDefault(); try { await api('/admin/prompt-filter', 'PUT', {enabled: $('pb-enabled').checked}); setMsg('فیلتر کلمات غیرمجاز ذخیره شد.', true); loadBlocklist(); } catch(err){ setMsg(err.message); } }
+async function saveBlocklistPhrase(e){ e.preventDefault(); try { await api('/admin/prompt-blocklist', 'POST', {phrase: $('pb-phrase').value.trim()}); setMsg('عبارت اضافه شد.', true); $('pb-phrase').value = ''; loadBlocklist(); } catch(err){ setMsg(err.message); } }
+async function delBlocklistPhrase(id){ if(!confirm('این عبارت حذف شود؟')) return; try { await api('/admin/prompt-blocklist/' + id, 'DELETE'); loadBlocklist(); } catch(err){ setMsg(err.message); } }
 async function savePromoSettings(e){ e.preventDefault(); try {
   await api('/admin/settings', 'PATCH', {key: 'promo_modal_title', value: $('ps-promo-title').value.trim()});
   await api('/admin/settings', 'PATCH', {key: 'promo_modal_body', value: $('ps-promo-body').value.trim()});
@@ -1121,7 +1145,7 @@ async function pollPush(jobId){ for(let i = 0; i < 120; i++){ await new Promise(
 async function loadPushHistory(){ try { const rows = await api('/admin/notifications'); $('n-history').innerHTML = rows.length ? `<table><tr><th>عنوان</th><th>کاربر</th><th>وضعیت</th><th>موفق</th><th>ناموفق</th><th>مجموع</th><th>تاریخ</th></tr>` + rows.map(s => `<tr><td>${esc(s.title)}</td><td>${s.target_user_id ? esc(s.target_user_id) : 'همه'}</td><td>${esc(s.status)}</td><td>${s.sent}</td><td>${s.failed}</td><td>${s.total}</td><td class="muted">${esc(faDate(s.created_at))}</td></tr>`).join('') + '</table>' : ''; } catch(_){} }
 
 bindSearch('w-search', 'w-list'); bindSearch('p-search', 'p-list');
-bindSearch('a-search', 'a-list');
+bindSearch('a-search', 'a-list'); bindSearch('pb-search', 'pb-list');
 if(token()) showMain(); else showLogin();
 </script>
 </body>
