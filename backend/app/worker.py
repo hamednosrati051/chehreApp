@@ -272,12 +272,24 @@ def process_image_job(generation_id):
         gen.started_at = datetime.datetime.utcnow()
         db.session.commit()
         try:
-            world = AppWorld.query.get(gen.world_id)
+            world = AppWorld.query.get(gen.world_id) if gen.world_id else None
             model = AppModel.query.get(gen.model_id)
-            local = _download_to_temp(gen.input_url)
+            # پرامپت: سفارشی (user_prompt) یا مخفی دنیا؛ سفارشی هیچ قید
+            # اضافه‌ای ندارد و همان‌طور که نوشته شده به مدل می‌رود.
+            prompt = gen.user_prompt or (world.hidden_prompt if world else None)
+            if not prompt:
+                raise RuntimeError("no prompt for generation")
+            local = None
             try:
+                if gen.input_url:
+                    local = _download_to_temp(gen.input_url)
+                    run = lambda m: image_svc.edit_image(m, local, prompt)
+                else:
+                    # بدون عکس = تولید متنی (فقط نسل سفارشی؛ دنیاها
+                    # همیشه input_url دارند).
+                    run = lambda m: image_svc.generate_image(m, prompt)
                 try:
-                    out = image_svc.edit_image(model, local, world.hidden_prompt)
+                    out = run(model)
                 except Exception:
                     # هدیه: زنجیره‌ی مدل‌های هدیه (اسلات ۱ تا ۵) را به
                     # ترتیب امتحان کن — مدلی که همین‌الان خطا داد رد
@@ -299,16 +311,15 @@ def process_image_job(generation_id):
                     for cand in candidates:
                         gen.model_id = cand.id
                         try:
-                            out = image_svc.edit_image(
-                                cand, local, world.hidden_prompt
-                            )
+                            out = run(cand)
                             break
                         except Exception as e:  # noqa: BLE001
                             last_exc = e
                     if out is None:
                         raise last_exc
             finally:
-                os.unlink(local)
+                if local:
+                    os.unlink(local)
             # کرونِ تولیدهای کهنه ممکن است وسط تماسِ کند با پرووایدر این
             # نسل را ناموفق زده و رزرو را برگردانده باشد؛ در آن صورت نتیجه
             # را دور بنداز — کاربر پولش را پس گرفته و نباید عکس ببیند.

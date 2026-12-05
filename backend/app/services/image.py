@@ -22,6 +22,29 @@ def _model_creds(model_row):
     return api_key, base_url, model_name
 
 
+def _parse_image_result(resp, what="image-edit"):
+    """پاسخ /images/edits یا /images/generations — شکل هر دو یکی است."""
+    if resp.status_code >= 400:
+        # قبلاً raise_for_status بدنه‌ی پاسخ را دور می‌انداخت و اپ فقط
+        # «Client Error» نشان می‌داد؛ حالا پیام واقعی provider در
+        # error_message نسل ذخیره می‌شود تا دلیل ۴۰۰ معلوم باشد.
+        raise RuntimeError(f"provider http {resp.status_code}: {resp.text[:500]}")
+    payload = resp.json()
+    item = (payload.get("data") or [{}])[0]
+    result = {}
+    if item.get("url"):
+        result["url"] = item["url"]
+    if item.get("b64_json"):
+        # worker آن را در فضای ذخیره‌سازی خود اپ آپلود و URL می‌کند.
+        result["b64_json"] = item["b64_json"]
+    if not result:
+        raise RuntimeError(f"unexpected {what} response")
+    # usage (اگر provider برگرداند) برای لاگ هزینه‌ی واقعی در worker.
+    if payload.get("usage"):
+        result["usage"] = payload["usage"]
+    return result
+
+
 def _call(model_row, files, data):
     api_key, base_url, _ = _model_creds(model_row)
     resp = requests.post(
@@ -31,22 +54,27 @@ def _call(model_row, files, data):
         data=data,
         timeout=300,
     )
-    if resp.status_code >= 400:
-        # قبلاً raise_for_status بدنه‌ی پاسخ را دور می‌انداخت و اپ فقط
-        # «Client Error» نشان می‌داد؛ حالا پیام واقعی provider در
-        # error_message نسل ذخیره می‌شود تا دلیل ۴۰۰ معلوم باشد.
-        raise RuntimeError(f"provider http {resp.status_code}: {resp.text[:500]}")
-    payload = resp.json()
-    item = payload["data"][0]
+    return _parse_image_result(resp, "image-edit")
+
+
+def _parse_chat_image_result(payload, what="chat image-edit"):
+    """خروجی تصویر از پاسخ chat/completions (مدل‌های Gemini) — شکل
+    خروجی مثل _call است تا worker بدون تغییر کار کند."""
+    message = (payload.get("choices") or [{}])[0].get("message") or {}
+    images = message.get("images") or []
+    url = ""
+    if images:
+        url = (images[0].get("image_url") or {}).get("url") or ""
+    if not url:
+        raise RuntimeError(f"unexpected {what} response")
     result = {}
-    if item.get("url"):
-        result["url"] = item["url"]
-    if item.get("b64_json"):
-        # worker آن را در فضای ذخیره‌سازی خود اپ آپلود و URL می‌کند.
-        result["b64_json"] = item["b64_json"]
-    if not result:
-        raise RuntimeError("unexpected image-edit response")
-    # usage (اگر provider برگرداند) برای لاگ هزینه‌ی واقعی در worker.
+    if url.startswith("data:"):
+        b64 = url.split(",", 1)[1] if "," in url else ""
+        if not b64:
+            raise RuntimeError(f"unexpected {what} response")
+        result["b64_json"] = b64
+    else:
+        result["url"] = url
     if payload.get("usage"):
         result["usage"] = payload["usage"]
     return result
@@ -95,24 +123,34 @@ def _edit_via_chat(model_row, image_path, prompt):
     if resp.status_code >= 400:
         raise RuntimeError(f"provider http {resp.status_code}: {resp.text[:500]}")
     payload = resp.json()
-    message = (payload.get("choices") or [{}])[0].get("message") or {}
-    images = message.get("images") or []
-    url = ""
-    if images:
-        url = (images[0].get("image_url") or {}).get("url") or ""
-    if not url:
-        raise RuntimeError("unexpected chat image-edit response")
-    result = {}
-    if url.startswith("data:"):
-        b64 = url.split(",", 1)[1] if "," in url else ""
-        if not b64:
-            raise RuntimeError("unexpected chat image-edit response")
-        result["b64_json"] = b64
-    else:
-        result["url"] = url
-    if payload.get("usage"):
-        result["usage"] = payload["usage"]
-    return result
+    return _parse_chat_image_result(payload, "chat image-edit")
+
+
+def _generate_via_chat(model_row, prompt):
+    """تولید متنی با مدل‌های Gemini از راه v1/chat/completions (متن تنها)."""
+    api_key, base_url, model_name = _model_creds(model_row)
+    resp = requests.post(
+        f"{base_url}/chat/completions",
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        },
+        json={
+            "model": model_name,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [{"type": "text", "text": prompt}],
+                }
+            ],
+            "modalities": ["image", "text"],
+        },
+        timeout=300,
+    )
+    if resp.status_code >= 400:
+        raise RuntimeError(f"provider http {resp.status_code}: {resp.text[:500]}")
+    payload = resp.json()
+    return _parse_chat_image_result(payload, "chat image-generate")
 
 
 def _edit_via_cloudflare(model_row, image_path, prompt):
@@ -183,16 +221,31 @@ def edit_image(model_row, image_path, prompt):
 
 
 def generate_image(model_row, prompt):
-    """تولید بدون تصویر مرجع (در صورت نیاز؛ کیفیت medium)."""
-    _, _, model_name = _model_creds(model_row)
-    return _call(
-        model_row,
-        files={},
-        data={
+    """تولید بدون تصویر مرجع («عکس سفارشی» بدون عکس).
+
+    مدل‌های OpenAI-compatible از /images/generations (مثل نورا)؛
+    مدل‌های Gemini از چت (متن تنها)؛ Cloudflare تولید متنی ندارد
+    (مدل‌هایش edit-only) و خطا می‌دهد.
+    """
+    ptype = model_row.provider_type or ""
+    if ptype == "chat_image_edit_gemini":
+        return _generate_via_chat(model_row, prompt)
+    if ptype == "cloudflare_workers_ai":
+        raise RuntimeError("text-to-image not supported for cloudflare model")
+    api_key, base_url, model_name = _model_creds(model_row)
+    resp = requests.post(
+        f"{base_url}/images/generations",
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        },
+        json={
             "model": model_name,
             "prompt": prompt,
             "quality": "medium",
             # moderation ثابت low — مثل edit_image.
             "moderation": "low",
         },
+        timeout=300,
     )
+    return _parse_image_result(resp, "image-generation")

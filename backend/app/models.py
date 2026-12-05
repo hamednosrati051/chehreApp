@@ -311,6 +311,8 @@ class AppGeneration(db.Model):
     singer_id = db.Column(db.BigInteger, db.ForeignKey("app_singers.id"))
     model_id = db.Column(db.BigInteger, db.ForeignKey("app_models.id"), nullable=False)
     input_url = db.Column(db.String(500))
+    # پرامپت خام کاربر برای «عکس سفارشی» (world_id خالی)؛ تولیدهای دنیا None.
+    user_prompt = db.Column(db.Text, nullable=True)
     output_url = db.Column(db.String(500))
     status = db.Column(
         db.Enum("queued", "processing", "done", "failed", name="generation_status"),

@@ -99,6 +99,20 @@ def _default_image_coins():
         return DEFAULT_IMAGE_COINS
 
 
+def _custom_prompt_coins():
+    """تعرفه‌ی «عکس سفارشی» (سکه)؛ از app_settings وگرنه DEFAULT_IMAGE_COINS.
+
+    یک قیمت برای هر دو حالت (با عکس/بدون عکس)؛ تغییرش از تب تنظیمات
+    ادمین همان لحظه اعمال می‌شود، بدون دیپلوی و نسخه‌ی جدید اپ.
+    """
+    row = AppSetting.query.get("custom_prompt_coins")
+    try:
+        value = int(row.value) if row else DEFAULT_IMAGE_COINS
+    except (TypeError, ValueError):
+        return DEFAULT_IMAGE_COINS
+    return value if value > 0 else DEFAULT_IMAGE_COINS
+
+
 def _entry_gift_enabled():
     """هدیه‌ی ورود برای کاربران جدید؛ از app_settings وگرنه روشن (رفتار فعلی)."""
     row = AppSetting.query.get("entry_gift_enabled")
@@ -958,6 +972,89 @@ def create_generation_with_image():
         queue=queue_for_source(source),
     )
     return jsonify({"id": gen.id, "status": gen.status}), 201
+
+
+@generations_bp.post("/generations/custom")
+@require_auth
+def create_custom_generation():
+    """«عکس سفارشی»: پرامپت کاربر + عکس اختیاری.
+
+    ترتیب اعتبارسنجی: پرامپت خالی → 400؛ بلندتر از ۵۰۰ کاراکتر → 400؛
+    کلمه‌ی ممنوعه → 422 (پیش از هر رزرو سکه — مسدودشده هیچ‌چیز کم
+    نمی‌کند)؛ بعد رزرو سکه (فقط سکه، بدون اعتبار هدیه) و ساخت ردیف.
+    با عکس = ویرایش، بدون عکس = تولید متنی؛ هر دو با مدل پولی و از
+    همان ورکر پولی دنیاها. هیچ قید ثابتی (حجاب/سن/تعداد افراد) به
+    پرامپت اضافه نمی‌شود — پرامپت همان‌طور که نوشته شده می‌رود.
+    """
+    body = request.json or {}
+    prompt = body.get("prompt") or ""
+    if not prompt.strip():
+        return jsonify({"error": "اول پرامپت رو بنویس."}), 400
+    if len(prompt) > 500:
+        return jsonify({"error": "پرامپتت طولانیه؛ کوتاه‌ترش کن."}), 400
+    from .services.prompt_filter import find_blocked_phrase
+
+    if find_blocked_phrase(db.session, prompt) is not None:
+        return jsonify(
+            {"error": "پرامپتت یه کلمه غیرمجاز داره؛ عوضش کن و دوباره بزن."}
+        ), 422
+    input_url = body.get("input_url") or None
+    model = _main_image_model()
+    if not model or not model.is_active:
+        return jsonify({"error": "model not active"}), 409
+    if model.kind != "image":
+        return jsonify({"error": "model kind mismatch"}), 409
+    cost = _custom_prompt_coins()
+    gen = AppGeneration(
+        user_id=g.user.id,
+        kind="image",
+        world_id=None,
+        model_id=model.id,
+        input_url=input_url,
+        user_prompt=prompt,
+        coin_cost=cost,
+    )
+    db.session.add(gen)
+    db.session.commit()
+    source = coins_svc.reserve_for_generation(
+        g.user, "image", cost, gen.id, coins_only=True
+    )
+    if source is None:
+        db.session.delete(gen)
+        db.session.commit()
+        return jsonify({"error": "insufficient coins"}), 402
+    gen.charged = True
+    db.session.commit()
+    from .worker import celery_app, queue_for_source
+
+    celery_app.send_task(
+        "app.worker.process_image_job",
+        args=[gen.id],
+        queue=queue_for_source(source),
+    )
+    return jsonify({"id": gen.id, "status": gen.status}), 201
+
+
+@generations_bp.get("/generations/custom/prompts")
+@require_auth
+def my_custom_prompts():
+    """۱۰ پرامپت سفارشیِ اخیرِ کاربر، بدون تکرار، جدیدترین اول."""
+    rows = (
+        AppGeneration.query.filter_by(user_id=g.user.id)
+        .filter(AppGeneration.user_prompt.isnot(None))
+        .order_by(AppGeneration.id.desc())
+        .all()
+    )
+    seen = set()
+    out = []
+    for r in rows:
+        if r.user_prompt in seen:
+            continue
+        seen.add(r.user_prompt)
+        out.append(r.user_prompt)
+        if len(out) >= 10:
+            break
+    return jsonify(out)
 
 
 def _spent_generation_ids(gen_ids):
@@ -3239,6 +3336,7 @@ def admin_list_generations():
                 "mobile": users.get(r.user_id),
                 "bazaar_account_id": bazaar_ids.get(r.user_id),
                 "world": worlds.get(r.world_id),
+                "user_prompt": r.user_prompt,
                 "model": models.get(r.model_id),
                 "status": r.status,
                 "coin_cost": r.coin_cost,
@@ -3947,6 +4045,7 @@ def admin_get_user(user_id):
                     "id": g.id,
                     "kind": g.kind,
                     "world": worlds.get(g.world_id),
+                    "user_prompt": g.user_prompt,
                     "model": models.get(g.model_id),
                     "status": g.status,
                     "coin_cost": g.coin_cost,

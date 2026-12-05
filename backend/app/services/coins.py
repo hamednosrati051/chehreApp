@@ -135,8 +135,11 @@ def spend_for_generation(user, generation):
     return True
 
 
-def reserve_for_generation(user, kind, cost, generation_id=None):
+def reserve_for_generation(user, kind, cost, generation_id=None, coins_only=False):
     """رزرو اتمیک موقع ثبت job. برمی‌گرداند: 'gift' | 'coins' | 'free' | None.
+
+    coins_only=True یعنی فقط سکه (بدون اعتبار هدیه) — برای «عکس سفارشی»
+    که فقط پولی است (مدل پولی، بدون زنجیره‌ی هدیه).
 
     قبل از این تغییر، ثبت فقط موجودی را چک می‌کرد (can_afford) و کسر موقع
     تحویل بود؛ دو job هم‌زمان با یک اعتبار قبول می‌شدند و هر دو تحویل
@@ -148,9 +151,9 @@ def reserve_for_generation(user, kind, cost, generation_id=None):
     if cost <= 0:
         return "free"
     gift_col = None
-    if kind == "image":
+    if kind == "image" and not coins_only:
         gift_col = AppUser.free_image_credits
-    elif kind == "voice":
+    elif kind == "voice" and not coins_only:
         gift_col = AppUser.free_voice_credits
     if gift_col is not None:
         rows = (
