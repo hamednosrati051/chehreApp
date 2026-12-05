@@ -155,8 +155,10 @@ fun PacksSheet(
                 // v19 (5): توکن همان لحظه ذخیره می‌شود تا اگر وریفای
                 // ناتمام ماند، در resume بعدی دوباره وریفای شود. پک از
                 // فهرستِ همین شیت (بدون تماس شبکه) پیدا می‌شود.
-                Billing.persistUnverifiedPurchase(context, purchase)
+                // v20 (2): packId با توکن ذخیره می‌شود تا وریفایِ
+                // دوباره بدون packs() باشد.
                 val packId = packs.firstOrNull { it.bazaar_sku == purchase.sku }?.id
+                Billing.persistUnverifiedPurchase(context, purchase, packId = packId)
                 val gift = Billing.verifyAndConsume(context, purchase, packId = packId, pendingId = pendingPurchaseId)
                 pendingPurchaseId = null
                 onPurchased()
@@ -183,9 +185,13 @@ fun PacksSheet(
                     // می‌شود که صفحه‌ی پرداخت دارد باز می‌شود
                     // (purchaseFlowBegan) — B2؛ شکستِ بازشدن هیچ ردیفی
                     // جا نمی‌گذارد.
-                    val purchase = Billing.purchaseProduct(context, p.bazaar_sku) {
-                        scope.launch { pendingPurchaseId = Billing.createPendingPurchase(p.id) }
-                    } ?: run {
+                    val purchase = Billing.purchaseProduct(
+                        context, p.bazaar_sku,
+                        onFlowBegan = {
+                            scope.launch { pendingPurchaseId = Billing.createPendingPurchase(p.id) }
+                        },
+                        packId = p.id,
+                    ) ?: run {
                         onError("خرید لغو شد")
                         return@launch
                     }
@@ -201,7 +207,7 @@ fun PacksSheet(
                     // ساخته نمی‌شود (SDK کالبکِ شروعِ جریان ندارد)؛
                     // وریفای سروری وقتی pendingId null است ردیف خرید را
                     // خودش می‌سازد.
-                    val purchase = Billing.purchaseProduct(context, p.bazaar_sku) ?: run {
+                    val purchase = Billing.purchaseProduct(context, p.bazaar_sku, packId = p.id) ?: run {
                         onError("خرید لغو شد")
                         return@launch
                     }

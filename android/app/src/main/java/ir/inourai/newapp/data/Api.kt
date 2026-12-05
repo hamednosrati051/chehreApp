@@ -75,6 +75,9 @@ data class GenerationRequest(
     val world_id: Long? = null,
     val input_url: String? = null,
 )
+// v20: «عکس سفارشی» — پرامپت کاربر + عکس اختیاری (input_url)؛
+ // پاسخ همان GenerationCreated است.
+data class CustomGenerationRequest(val prompt: String, val input_url: String? = null)
 data class GenerationCreated(val id: Long, val status: String)
 data class GenerationStatus(
     val id: Long,
@@ -334,6 +337,15 @@ interface ApiService {
 
     @POST("generations")
     suspend fun createGeneration(@Body b: GenerationRequest): GenerationCreated
+
+    // v20: «عکس سفارشی» — پرامپت + عکس اختیاری؛ اعتبارسنجی (خالی /
+    // بلند / کلمه‌ی ممنوعه) سمت سرور است و خطایش در بدنه‌ی «error» می‌آید.
+    @POST("generations/custom")
+    suspend fun createCustomGeneration(@Body b: CustomGenerationRequest): GenerationCreated
+
+    // v20: ۱۰ پرامپت سفارشیِ اخیر کاربر، بدون تکرار، جدیدترین اول.
+    @GET("generations/custom/prompts")
+    suspend fun myCustomPrompts(): List<String>
 
     // v18 (1): ساخت تک‌مرحله‌ای — آپلود + ساخت در یک تماس؛
     // world_id فیلد فرم است، file فایل عکس.

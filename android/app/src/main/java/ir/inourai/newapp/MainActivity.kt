@@ -39,6 +39,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Image
@@ -95,6 +96,7 @@ import ir.inourai.newapp.data.DeviceTokenRequest
 import ir.inourai.newapp.data.PublicSettings
 import ir.inourai.newapp.data.Session
 import ir.inourai.newapp.ui.screens.CreateImageScreen
+import ir.inourai.newapp.ui.screens.CustomPromptScreen
 import ir.inourai.newapp.ui.screens.GalleryReset
 import ir.inourai.newapp.ui.screens.GalleryScreen
 import ir.inourai.newapp.ui.screens.HomeScreen
@@ -118,6 +120,9 @@ import kotlinx.coroutines.launch
 object Dest {
     const val HOME = "home"
     const val SEARCH = "search"
+    // v20: «عکس سفارشی» — جای تب جستجو در نوار پایین؛ جستجو از
+    // آیکون بالای خانه باز می‌شود (مقصد SEARCH سر جایش است).
+    const val CUSTOM_PROMPT = "custom_prompt"
     const val MY_MEDIA = "my_media"
     const val GALLERY = "gallery"
     const val PROFILE = "profile"
@@ -459,7 +464,9 @@ fun App(initialGenId: Long = -1L) {
                                 horizontalArrangement = Arrangement.SpaceEvenly,
                             ) {
                                 NavTab(Icons.Rounded.Home, "خانه", route == Dest.HOME) { goToTab(Dest.HOME) }
-                                NavTab(Icons.Rounded.Search, "جستجو", route == Dest.SEARCH) { goToTab(Dest.SEARCH) }
+                                // v20: تب «عکس سفارشی» جای تب جستجو؛
+                                // جستجو از آیکون بالای خانه باز می‌شود.
+                                NavTab(Icons.Rounded.AutoAwesome, "عکس سفارشی", route == Dest.CUSTOM_PROMPT) { goToTab(Dest.CUSTOM_PROMPT) }
                                 NavTab(Icons.Rounded.PhotoLibrary, "نگارخانه", route == Dest.GALLERY) { GalleryReset.request(); goToTab(Dest.GALLERY) }
                                 NavTab(Icons.Rounded.Image, "تصاویر من", route == Dest.MY_MEDIA || route == Dest.WORLDS) { MyMediaReset.request(); goToTab(Dest.MY_MEDIA) }
                                 NavTab(Icons.Rounded.Person, "پروفایل", route == Dest.PROFILE) { goToTab(Dest.PROFILE) }
@@ -483,6 +490,17 @@ fun App(initialGenId: Long = -1L) {
                     HomeScreen(
                         onWorld = { worldId ->
                             nav.navigate("create_image/$worldId")
+                        },
+                        // v20: آیکون جستجوی بالای خانه مستقیم به
+                        // صفحه‌ی جستجو می‌رود (بدون ضربه‌ی اضافه).
+                        onSearch = { goToTab(Dest.SEARCH) },
+                    )
+                }
+                composable(Dest.CUSTOM_PROMPT) {
+                    CustomPromptScreen(
+                        onLogin = { nav.navigate(Dest.LOGIN) },
+                        onDone = { genId ->
+                            nav.navigate("result/$genId?fresh=true")
                         },
                     )
                 }

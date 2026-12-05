@@ -131,6 +131,7 @@ class MyketStoreBilling(
         context: Context,
         sku: String,
         onFlowBegan: (() -> Unit)?,
+        packId: Long?,
     ): OwnedPurchase? {
         val h = ensureConnected(context)
         val activity = findActivity(context)
@@ -151,8 +152,9 @@ class MyketStoreBilling(
                         )
                         // v19 (5): توکن همان لحظه‌ی موفقیت ذخیره می‌شود تا
                         // اگر اپ پیش از وریفای بسته شد، در resume بعدی
-                        // دوباره وریفای شود.
-                        persistUnverifiedPurchase(context, owned)
+                        // دوباره وریفای شود. v20 (2): packId هم ذخیره
+                        // می‌شود تا وریفایِ دوباره بدون packs() باشد.
+                        persistUnverifiedPurchase(context, owned, packId = packId)
                         if (cont.isActive) cont.resume(owned)
                     } else if (result.response ==
                         IabHelper.BILLING_RESPONSE_RESULT_USER_CANCELED ||

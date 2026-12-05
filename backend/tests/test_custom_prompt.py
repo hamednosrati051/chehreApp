@@ -213,10 +213,12 @@ def _make_gen_row(user, model, prompt, input_url=None, coin_cost=10):
     return gen
 
 
-def _run_worker(test_app, gen_id, script, with_input=True):
+def _run_worker(test_app, gen_id, script, with_input=True, usage=None):
     """اجرای process_image_job با mockها (بدون Celery/Redis و بدون تماس
     بیرونی): دانلود ورودی → فایل موقت؛ edit/generate → سناریوی script؛
     آپلود خروجی → URL ساختگی. script لیستی از RuntimeError یا True است.
+    usage (اگر داده شود) در پاسخِ ساختگیِ مدل می‌آید تا ثبت هزینه
+    (usage_json / cost_usd) آزمایش شود.
     برمی‌گرداند (calls, download_calls) که calls لیستی از
     (kind, model_id, prompt) است."""
     import app as app_pkg
@@ -232,14 +234,20 @@ def _run_worker(test_app, gen_id, script, with_input=True):
         action = script.pop(0)
         if isinstance(action, Exception):
             raise action
-        return {"b64_json": PNG_B64}
+        out = {"b64_json": PNG_B64}
+        if usage is not None:
+            out["usage"] = usage
+        return out
 
     def _fake_generate(model, prompt):
         calls.append(("generate", model.id, prompt))
         action = script.pop(0)
         if isinstance(action, Exception):
             raise action
-        return {"b64_json": PNG_B64}
+        out = {"b64_json": PNG_B64}
+        if usage is not None:
+            out["usage"] = usage
+        return out
 
     def _fake_dl(url):
         downloads.append(url)
@@ -543,6 +551,9 @@ def main():
                   f"got {seen_posts[0][1]!r}")
             check("generate returns url",
                   out.get("url") == "https://fake.local/gen.png")
+            check("generate returns usage when provider sends it",
+                  out.get("usage") == {"input_tokens": 10},
+                  f"got {out.get('usage')!r}")
 
             seen_posts.clear()
             m_chat = _make_model("gemini-chat",
@@ -576,6 +587,41 @@ def main():
         finally:
             image_mod.requests.post = orig_post
             worker_mod.celery_app.send_task = orig_send
+
+        # --- ۱۸) ثبت هزینه (مورد ۷): usage اگر بود ثبت می‌شود، اگر نبود خطا نمی‌دهد ---
+        _set_balance(user, 100)
+        usage = {"input_tokens": 1000, "output_tokens": 500,
+                 "input_tokens_details": {"text_tokens": 1000},
+                 "output_tokens_details": {}}
+        ugen = _make_gen_row(user, m1, "کوه برفی با usage", input_url=None)
+        res = coins_svc.reserve_for_generation(user, "image", 10, ugen.id,
+                                               coins_only=True)
+        assert res == "coins", f"reserve failed: {res}"
+        _run_worker(app, ugen.id, [True], with_input=False, usage=usage)
+        db.session.expire_all()
+        ugen_fresh = AppGeneration.query.get(ugen.id)
+        check("worker with usage done", ugen_fresh.status == "done")
+        check("worker records usage_json",
+              ugen_fresh.usage_json == usage, f"got {ugen_fresh.usage_json!r}")
+        # (1000×5 + 500×30) / 1_000_000 = 0.02 دلار
+        check("worker records cost_usd",
+              ugen_fresh.cost_usd is not None
+              and abs(float(ugen_fresh.cost_usd) - 0.02) < 1e-9,
+              f"got {ugen_fresh.cost_usd!r}")
+
+        _set_balance(user, 100)
+        nogen = _make_gen_row(user, m1, "کوه برفی بدون usage", input_url=None)
+        res = coins_svc.reserve_for_generation(user, "image", 10, nogen.id,
+                                               coins_only=True)
+        assert res == "coins", f"reserve failed: {res}"
+        _run_worker(app, nogen.id, [True], with_input=False)
+        db.session.expire_all()
+        nogen_fresh = AppGeneration.query.get(nogen.id)
+        check("worker without usage done (no error)",
+              nogen_fresh.status == "done")
+        check("worker without usage leaves fields empty",
+              nogen_fresh.usage_json is None and nogen_fresh.cost_usd is None,
+              f"got usage={nogen_fresh.usage_json!r} cost={nogen_fresh.cost_usd!r}")
 
     print(f"\n{PASSED} passed, {FAILED} failed")
     sys.exit(1 if FAILED else 0)

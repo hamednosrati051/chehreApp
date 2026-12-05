@@ -542,8 +542,12 @@ open class StoreBilling(
      *  null یعنی همان جریان قدیمی بدون pending (وریفای بدون تغییر).
      *  v19 (5): packId را فراخواننده می‌دهد (در PacksSheet.buy همان
      *  پکِ انتخاب‌شده است)؛ دیگر packs() صدا زده نمی‌شود تا یک
-     *  قطعی شبکه همان‌جا وریفای را نکشد. فقط وقتی packId null است
-     *  (بازیابی) نگاشت sku→pack یک‌بار از سرور خوانده می‌شود.
+     *  قطعی شبکه همان‌جا وریفای را نکشد.
+     *  v20 (2): packs() از اینجا کاملاً حذف شد — packId همیشه از
+     *  فراخواننده می‌آید (خرید: همان پک انتخاب‌شده؛ بازیابی: نگاشت
+     *  یک‌باره؛ وریفایِ دوباره: packId ذخیره‌شده با توکن). null یعنی
+     *  ردیف قدیمیِ بدون packId؛ وریفایش با بازیابیِ owned انجام
+     *  می‌شود، نه اینجا.
      *  بعد از consume موفق، توکنِ ذخیره‌شده‌ی همین خرید پاک می‌شود. */
     suspend fun verifyAndConsume(
         context: Context,
@@ -551,11 +555,8 @@ open class StoreBilling(
         packId: Long? = null,
         pendingId: Long? = null,
     ): Int {
-        val resolvedPackId = packId ?: run {
-            val packs = Api.service.packs()
-            packs.firstOrNull { it.bazaar_sku == purchase.sku }?.id
-                ?: throw RuntimeException("unknown sku: ${purchase.sku}")
-        }
+        val resolvedPackId = packId
+            ?: throw IllegalArgumentException("verifyAndConsume requires packId")
         val resp = Api.service.verifyPurchase(
             PurchaseVerifyRequest(
                 pack_id = resolvedPackId,
@@ -574,16 +575,23 @@ open class StoreBilling(
      *  می‌شود ذخیره می‌کند (SharedPreferences جدا) تا اگر اپ پیش از
      *  وریفای بسته/کشته شد، در resume بعدی دوباره وریفای شود.
      *  فقط یک خریدِ در انتظار نگه داشته می‌شود (آخرین)؛ وریفای
-     *  سروری idempotent است، پس تلاشِ دوباره بی‌خطر است. */
-    fun persistUnverifiedPurchase(context: Context, purchase: OwnedPurchase) {
+     *  سروری idempotent است، پس تلاشِ دوباره بی‌خطر است.
+     *  v20 (2): packId هم با توکن ذخیره می‌شود تا وریفایِ دوباره
+     *  بدون packs() انجام شود. */
+    fun persistUnverifiedPurchase(
+        context: Context,
+        purchase: OwnedPurchase,
+        packId: Long? = null,
+    ) {
         try {
-            context.getSharedPreferences("chehre_pending_verify", Context.MODE_PRIVATE)
+            val editor = context.getSharedPreferences("chehre_pending_verify", Context.MODE_PRIVATE)
                 .edit()
                 .putString("purchase_token", purchase.purchaseToken)
                 .putString("sku", purchase.sku)
                 .putString("purchase_data", purchase.purchaseData)
                 .putString("signature", purchase.signature)
-                .apply()
+            if (packId != null) editor.putLong("pack_id", packId) else editor.remove("pack_id")
+            editor.apply()
         } catch (_: Exception) {
         }
     }
@@ -596,7 +604,7 @@ open class StoreBilling(
         }
     }
 
-    private fun loadPersistedUnverifiedPurchase(context: Context): OwnedPurchase? {
+    private fun loadPersistedUnverifiedPurchase(context: Context): Pair<OwnedPurchase, Long?>? {
         return try {
             val prefs = context.getSharedPreferences(
                 "chehre_pending_verify",
@@ -604,12 +612,15 @@ open class StoreBilling(
             )
             val token = prefs.getString("purchase_token", null) ?: return null
             val data = prefs.getString("purchase_data", null) ?: return null
-            OwnedPurchase(
+            val purchase = OwnedPurchase(
                 purchaseToken = token,
                 sku = prefs.getString("sku", "") ?: "",
                 purchaseData = data,
                 signature = prefs.getString("signature", "") ?: "",
             )
+            // ردیف‌های ذخیره‌شده‌ی پیش از v20 شناسه‌ی پک ندارند (-1 یعنی ندارد).
+            val packId = prefs.getLong("pack_id", -1L).takeIf { it >= 0 }
+            purchase to packId
         } catch (_: Exception) {
             null
         }
@@ -617,10 +628,21 @@ open class StoreBilling(
 
     /** v19 (5): وریفایِ دوباره‌ی توکنِ ذخیره‌شده (اگر هست)؛ true یعنی
      *  چیزی برای وریفای بود و موفق شد. خطا پرتاب می‌شود تا فراخواننده
-     *  در resume بعدی دوباره تلاش کند (توکن پاک نمی‌شود). */
+     *  در resume بعدی دوباره تلاش کند (توکن پاک نمی‌شود).
+     *  v20 (2): packId ذخیره‌شده با توکن می‌آید — بدون packs().
+     *  اگر ردیف قدیمیِ بدون packId بود، اینجا وریفای نمی‌شود؛
+     *  بازیابیِ owned در همان resume آن را وریفای می‌کند. */
     suspend fun retryPendingVerify(context: Context): Boolean {
-        val purchase = loadPersistedUnverifiedPurchase(context) ?: return false
-        verifyAndConsume(context, purchase)
+        val (purchase, packId) = loadPersistedUnverifiedPurchase(context) ?: return false
+        if (packId == null) {
+            Log.w(
+                "ChehreSazBilling",
+                "retryPendingVerify: persisted purchase has no packId (pre-v20 row); " +
+                    "leaving it for owned-purchase recovery",
+            )
+            return false
+        }
+        verifyAndConsume(context, purchase, packId = packId)
         return true
     }
 
@@ -640,11 +662,27 @@ open class StoreBilling(
      *  تعداد بازیابی‌شده را برمی‌گرداند تا پیام دکمه دروغ نگوید.
      *  v16: شکست دیگر بی‌صدا بلعیده نمی‌شود — هر شکست لاگ می‌شود و
      *  اگر دست‌کم یکی شکست بخورد، بعد از تلاش روی همه، خطا پرتاب
-     *  می‌شود تا فراخواننده آن را به کاربر نشان دهد. */
+     *  می‌شود تا فراخواننده آن را به کاربر نشان دهد.
+     *  v20 (1): اول موجودی خوانده می‌شود؛ اگر خواندنش شکست خورد
+     *  (مایکت وقتی خریدِ مصرف‌نشده‌ای نیست query را خطا می‌دهد) یا
+     *  خالی بود، «چیزی برای بازیابی نیست» است — بدون خطا و بدون بنر.
+     *  packs() فقط وقتی خوانده می‌شود که واقعاً خریدی برای وریفای هست. */
     suspend fun recoverPurchases(context: Context): Int {
         var recovered = 0
         var firstFailure: Exception? = null
         var failures = 0
+        // v20 (1): موجودی اول؛ شکستِ query یعنی «چیزی برای بازیابی نیست».
+        val owned = try {
+            getOwnedPurchases(context)
+        } catch (e: Exception) {
+            Log.w(
+                "ChehreSazBilling",
+                "recoverPurchases: inventory query failed, treating as nothing to recover",
+                e,
+            )
+            return 0
+        }
+        if (owned.isEmpty()) return 0
         // v19 (5): نگاشت sku→pack یک‌بار برای کل بازیابی خوانده می‌شود
         // (نه به‌ازای هر خرید)؛ وریفای هر خرید دیگر packs() نمی‌زند.
         val packIdsBySku = try {
@@ -652,7 +690,7 @@ open class StoreBilling(
         } catch (e: Exception) {
             throw RuntimeException("بازیابی خرید ناتمام ناموفق بود؛ دوباره تلاش کن", e)
         }
-        for (purchase in getOwnedPurchases(context)) {
+        for (purchase in owned) {
             try {
                 val packId = packIdsBySku[purchase.sku]
                     ?: throw RuntimeException("unknown sku: ${purchase.sku}")
@@ -766,6 +804,7 @@ class PoolakeyStoreBilling(
         context: Context,
         sku: String,
         onFlowBegan: (() -> Unit)?,
+        packId: Long?,
     ): OwnedPurchase? {
         val pay = ensureConnected(context)
         val registry = (context as? ComponentActivity)?.activityResultRegistry
@@ -780,7 +819,8 @@ class PoolakeyStoreBilling(
                 purchaseSucceed { info ->
                     // v19 (5): توکن همان لحظه‌ی موفقیت ذخیره می‌شود تا
                     // اگر اپ پیش از وریفای بسته شد، در resume بعدی
-                    // دوباره وریفای شود.
+                    // دوباره وریفای شود. v20 (2): packId هم ذخیره
+                    // می‌شود تا وریفایِ دوباره بدون packs() باشد.
                     persistUnverifiedPurchase(
                         context,
                         OwnedPurchase(
@@ -789,6 +829,7 @@ class PoolakeyStoreBilling(
                             purchaseData = info.originalJson,
                             signature = info.dataSignature,
                         ),
+                        packId = packId,
                     )
                     if (cont.isActive) {
                         cont.resume(
@@ -881,6 +922,9 @@ interface PurchaseFlowBilling {
         context: Context,
         sku: String,
         onFlowBegan: (() -> Unit)? = null,
+        // v20 (2): پکِ در حال خرید — با توکن ذخیره می‌شود تا وریفایِ
+        // دوباره بدون packs() انجام شود.
+        packId: Long? = null,
     ): OwnedPurchase?
 }
 
@@ -921,8 +965,11 @@ object Billing {
 
     /** v19 (5): ذخیره‌ی توکنِ وریفای‌نشده (هر دو SDK موقع موفقیتِ خرید
      *  صدایش می‌زنند) + وریفایِ دوباره‌اش در resume بعدی. */
-    fun persistUnverifiedPurchase(context: Context, purchase: OwnedPurchase) =
-        delegate.persistUnverifiedPurchase(context, purchase)
+    fun persistUnverifiedPurchase(
+        context: Context,
+        purchase: OwnedPurchase,
+        packId: Long? = null,
+    ) = delegate.persistUnverifiedPurchase(context, purchase, packId)
 
     suspend fun retryPendingVerify(context: Context): Boolean =
         delegate.retryPendingVerify(context)
@@ -948,15 +995,18 @@ object Billing {
 
     /** خرید با SDK استور (Poolakey برای بازار، Myket SDK برای مایکت)؛
      *  null یعنی کاربر لغو کرد. onFlowBegan وقتی صدا زده می‌شود که
-     *  صفحه‌ی پرداخت دارد باز می‌شود (فقط Poolakey چنین کالبکی دارد). */
+     *  صفحه‌ی پرداخت دارد باز می‌شود (فقط Poolakey چنین کالبکی دارد).
+     *  v20 (2): packId با توکن ذخیره می‌شود تا وریفایِ دوباره بدون
+     *  packs() باشد. */
     suspend fun purchaseProduct(
         context: Context,
         sku: String,
         onFlowBegan: (() -> Unit)? = null,
+        packId: Long? = null,
     ): OwnedPurchase? {
         val flow = delegate as? PurchaseFlowBilling
             ?: throw IllegalStateException("purchaseProduct is not supported for this store")
-        return flow.purchaseProduct(context, sku, onFlowBegan)
+        return flow.purchaseProduct(context, sku, onFlowBegan, packId)
     }
 
     /** قطع اتصال استور (موقع destroy شدن اپ)؛ برای AIDL دستی هیچ‌کاری
