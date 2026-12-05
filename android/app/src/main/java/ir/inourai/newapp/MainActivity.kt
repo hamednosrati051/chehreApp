@@ -213,6 +213,15 @@ fun App(initialGenId: Long = -1L) {
     }
     val backStack by nav.currentBackStackEntryAsState()
     val route = backStack?.destination?.route
+    // v21 (4): تورِ اطمینانِ رسیدن به پروفایل — هر وقت مقصدِ جاری
+    // پروفایل شد (تب، دکمه‌ی برگشت، یا هر راهِ دیگر)، سیگنالِ رفرش
+    // فرستاده می‌شود تا موجودی و سابقه تازه شوند. فقط روی تغییرِ مقصد
+    // اجرا می‌شود (LaunchedEffect(route))، پس ماندن روی پروفایل
+    // فراخوانیِ اضافه ندارد. مکانیزمِ اصلی عدد سکه این نیست؛
+    // BalanceStore همان لحظه‌ی موفقیت وریفای نوشته می‌شود.
+    LaunchedEffect(route) {
+        if (route == Dest.PROFILE) ProfileRefresh.request()
+    }
     var showSplash by rememberSaveable { mutableStateOf(true) }
     val showNav = route != Dest.LOGIN && route != Dest.RESULT && !showSplash
     val scope = rememberCoroutineScope()
@@ -470,7 +479,7 @@ fun App(initialGenId: Long = -1L) {
                                 NavTab(Icons.Rounded.AutoAwesome, "عکس سفارشی", route == Dest.CUSTOM_PROMPT) { goToTab(Dest.CUSTOM_PROMPT) }
                                 NavTab(Icons.Rounded.PhotoLibrary, "نگارخانه", route == Dest.GALLERY) { GalleryReset.request(); goToTab(Dest.GALLERY) }
                                 NavTab(Icons.Rounded.Image, "تصاویر من", route == Dest.MY_MEDIA || route == Dest.WORLDS) { MyMediaReset.request(); goToTab(Dest.MY_MEDIA) }
-                                NavTab(Icons.Rounded.Person, "پروفایل", route == Dest.PROFILE) { ProfileRefresh.request(); goToTab(Dest.PROFILE) }
+                                NavTab(Icons.Rounded.Person, "پروفایل", route == Dest.PROFILE) { goToTab(Dest.PROFILE) }
                             }
                         }
                     }

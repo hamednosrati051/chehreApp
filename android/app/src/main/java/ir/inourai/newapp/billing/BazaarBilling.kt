@@ -27,6 +27,7 @@ import ir.cafebazaar.poolakey.exception.ResultNotOkayException
 import ir.cafebazaar.poolakey.exception.SubsNotSupportedException
 import ir.cafebazaar.poolakey.request.PurchaseRequest
 import ir.inourai.newapp.data.Api
+import ir.inourai.newapp.data.BalanceStore
 import ir.inourai.newapp.data.CreatePendingPurchaseRequest
 import ir.inourai.newapp.data.PurchaseVerifyRequest
 import ir.inourai.newapp.data.Session
@@ -566,6 +567,14 @@ open class StoreBilling(
                 pending_id = pendingId,
             ),
         )
+        // v21 (4): وریفای موفق یعنی خرید ثبت شد — موجودیِ جدید (مجموع،
+        // نه دلتا) همین‌جا در حالتِ مشترک ثبت می‌شود تا عدد سکه دقیقاً
+        // همین لحظه، در همه‌ی صفحه‌ها، درست شود؛ بدون ناوبری و بدون
+        // تماس شبکه‌ی اضافه. فقط خرید موفق به اینجا می‌رسد: خطای
+        // وریفای پیش از این خط پرتاب می‌شود و خریدِ لغوشده اصلاً وریفای
+        // نمی‌شود. همه‌ی مسیرها (خرید، وریفایِ دوباره، بازیابی) از
+        // همین‌جا می‌گذرند، پس هر سه همین رفتار را دارند.
+        BalanceStore.updateCoins(resp.balance)
         consume(context, purchase.purchaseToken)
         clearPersistedUnverifiedPurchase(context)
         return resp.gift_coins

@@ -78,6 +78,7 @@ import androidx.core.content.FileProvider
 import coil.compose.AsyncImage
 import ir.inourai.newapp.data.Api
 import ir.inourai.newapp.data.Balance
+import ir.inourai.newapp.data.BalanceStore
 import ir.inourai.newapp.data.CustomGenerationRequest
 import ir.inourai.newapp.data.Session
 import ir.inourai.newapp.data.UserError
@@ -232,10 +233,13 @@ fun CustomPromptScreen(
 
     fun refreshBalance() {
         scope.launch {
-            balance = try {
-                Api.service.balance()
+            try {
+                val fresh = Api.service.balance()
+                balance = fresh
+                // v21 (4): خواندنِ موفق در حالتِ مشترک هم ثبت می‌شود.
+                BalanceStore.updateCoins(fresh.coins)
             } catch (_: Exception) {
-                null
+                balance = null
             }
         }
     }
@@ -315,7 +319,7 @@ fun CustomPromptScreen(
     // سکه‌ی ناکافی: لاگین‌کرده و سکه‌اش از قیمت بخش کمتر است — قبل از
     // تلاش ساخت نشان داده می‌شود (هدیه اینجا مصرف نمی‌شود).
     val insufficient = Session.token != null && balance != null &&
-        (balance?.coins ?: 0) < promptCoins
+        (BalanceStore.coins ?: balance?.coins ?: 0) < promptCoins
 
     // ساخت تصویر: پرامپت خالی/بلند اول سمت کاربر چک می‌شود؛ کلمه‌ی
     // ممنوعه (۴۲۲) سمت سرور است و متن دقیق خودش نشان داده می‌شود.

@@ -82,6 +82,7 @@ import androidx.compose.ui.unit.sp
 import ir.inourai.newapp.billing.StoreConfig
 import ir.inourai.newapp.data.Api
 import ir.inourai.newapp.data.Balance
+import ir.inourai.newapp.data.BalanceStore
 import ir.inourai.newapp.data.PaymentItem
 import ir.inourai.newapp.data.PublicSettings
 import ir.inourai.newapp.data.Session
@@ -133,10 +134,15 @@ fun ProfileScreen(
 
     fun refreshBalance() {
         scope.launch {
-            balance = try {
-                Api.service.balance()
+            try {
+                val fresh = Api.service.balance()
+                balance = fresh
+                // v21 (4): خواندنِ موفق هم در حالتِ مشترک ثبت می‌شود تا
+                // بعد از خرج‌کردن هم عدد با سرور همگام بماند؛ خطا چیزی
+                // نمی‌نویسد تا عددِ خوبِ قبلی خراب نشود.
+                BalanceStore.updateCoins(fresh.coins)
             } catch (_: Exception) {
-                null
+                balance = null
             }
         }
     }
@@ -193,11 +199,13 @@ fun ProfileScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    // v21 (2): ضربه به تب پروفایل — موجودی و سابقه تازه شوند. تب‌ها
-    // حالت را نگه می‌دارند، پس برگشتن به پروفایل بعد از خرید از صفحه‌ای
-    // دیگر نه ترکیب تازه می‌سازد و نه ON_RESUME می‌دهد؛ بدون این سیگنال
-    // عدد سکه تا رفرش دستی کهنه می‌ماند. tick صفر یعنی ورود اول (همان
-    // خواندنِ LaunchedEffect(loggedIn) کافی است).
+    // v21 (4): این سیگنال دیگر مکانیزمِ اصلی نیست — فقط تورِ اطمینان
+    // برای رسیدن به پروفایل از هر راهی (تب یا دکمه‌ی برگشت). مکانیزمِ
+    // اصلی: عدد سکه همان لحظه‌ی موفقیت وریفای در BalanceStore نوشته
+    // می‌شود و همین صفحه آن را نشان می‌دهد. سیگنال را MainActivity
+    // وقتی مقصدِ جاری پروفایل می‌شود می‌فرستد (قبلاً ضربه‌ی تب بود —
+    // در تستِ زنده ثابت شد که به آن نمی‌شود تکیه کرد). tick صفر یعنی
+    // ورود اول (همان خواندنِ LaunchedEffect(loggedIn) کافی است).
     val profileTick = ProfileRefresh.tick
     LaunchedEffect(profileTick) {
         if (profileTick > 0 && loggedIn) {
@@ -221,7 +229,7 @@ fun ProfileScreen(
                     Text("سکه", color = Color.White, fontSize = 15.sp)
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        "${balance?.coins ?: 0}",
+                        "${BalanceStore.coins ?: balance?.coins ?: 0}",
                         color = Color.White,
                         fontWeight = FontWeight.Bold,
                         fontSize = 30.sp,
@@ -237,7 +245,10 @@ fun ProfileScreen(
                     Spacer(modifier = Modifier.height(12.dp))
                     // مثل رقیب: با سکه، «معادل تولید N تصویر»؛ بدون سکه،
                     // دعوت به اضافه‌کردن.
-                    val coins = balance?.coins ?: 0
+                    // v21 (4): عدد سکه از حالتِ مشترک می‌آید (خریدِ موفق
+                    // همان لحظه‌ی وریفای آن را نوشته)؛ اگر هنوز چیزی ثبت
+                    // نشده، موجودیِ محلیِ همین صفحه.
+                    val coins = BalanceStore.coins ?: balance?.coins ?: 0
                     Text(
                         if (coins >= 10) "معادل تولید ${coins / 10} تصویر"
                         else "برای ساخت تصویر جدید سکه اضافه کن.",
@@ -457,7 +468,7 @@ fun ProfileScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text("سکه", color = themed(Color.Gray, Color(0xFFAAB4C4)))
-                    Text("${balance?.coins ?: 0}", fontWeight = FontWeight.Bold)
+                    Text("${BalanceStore.coins ?: balance?.coins ?: 0}", fontWeight = FontWeight.Bold)
                 }
                 Spacer(modifier = Modifier.height(16.dp))
                 OutlinedButton(

@@ -76,6 +76,7 @@ import androidx.core.content.FileProvider
 import coil.compose.AsyncImage
 import ir.inourai.newapp.data.Api
 import ir.inourai.newapp.data.Balance
+import ir.inourai.newapp.data.BalanceStore
 import ir.inourai.newapp.data.Favorites
 import ir.inourai.newapp.data.Session
 import ir.inourai.newapp.data.UserError
@@ -320,7 +321,7 @@ fun CreateImageScreen(
     // سکه‌ی ناکافی: لاگین‌کرده، عکس انتخاب‌شده، هدیه‌ی تصویری ندارد و
     // سکه‌اش از قیمت دنیا کمتر است — قبل از تلاش ساخت نشان داده می‌شود.
     val insufficient = Session.token != null && picked != null && cost > 0 &&
-        (balance?.free_image ?: 0) <= 0 && (balance?.coins ?: 0) < cost
+        (balance?.free_image ?: 0) <= 0 && (BalanceStore.coins ?: balance?.coins ?: 0) < cost
 
     // اعتبار هدیه‌ی تصویری (نسخه‌ی ۱۲): سرور موقع ثبت، هدیه را پیش از
     // سکه مصرف می‌کند؛ پس اگر الان هدیه هست، ساخت بعدی با هدیه است.
@@ -329,10 +330,13 @@ fun CreateImageScreen(
 
     fun refreshBalance() {
         scope.launch {
-            balance = try {
-                Api.service.balance()
+            try {
+                val fresh = Api.service.balance()
+                balance = fresh
+                // v21 (4): خواندنِ موفق در حالتِ مشترک هم ثبت می‌شود.
+                BalanceStore.updateCoins(fresh.coins)
             } catch (_: Exception) {
-                null
+                balance = null
             }
         }
     }
