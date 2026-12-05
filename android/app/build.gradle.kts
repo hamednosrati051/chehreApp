@@ -15,7 +15,7 @@ android {
         targetSdk = 34
         // v20: Myket flavor migrates to the Myket Billing Client SDK 2.3
         // (was hand-written AIDL — same failure as Bazaar pre-v17).
-        versionCode = 20
+        versionCode = 21
         versionName = "2.0"
     }
 
