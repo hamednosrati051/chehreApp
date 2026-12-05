@@ -193,6 +193,18 @@ fun ProfileScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
+    // v21 (2): ضربه به تب پروفایل — موجودی و سابقه تازه شوند. تب‌ها
+    // حالت را نگه می‌دارند، پس برگشتن به پروفایل بعد از خرید از صفحه‌ای
+    // دیگر نه ترکیب تازه می‌سازد و نه ON_RESUME می‌دهد؛ بدون این سیگنال
+    // عدد سکه تا رفرش دستی کهنه می‌ماند. tick صفر یعنی ورود اول (همان
+    // خواندنِ LaunchedEffect(loggedIn) کافی است).
+    val profileTick = ProfileRefresh.tick
+    LaunchedEffect(profileTick) {
+        if (profileTick > 0 && loggedIn) {
+            refreshProfile()
+        }
+    }
+
     PullRefreshLayout(onRefresh = { RefreshBus.refresh(); refreshProfile() }) {
     LazyColumn(
         modifier = Modifier.fillMaxSize().background(themed(ScreenBg, Color(0xFF0F172A))).padding(16.dp),

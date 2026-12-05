@@ -157,8 +157,10 @@ fun PacksSheet(
                 // فهرستِ همین شیت (بدون تماس شبکه) پیدا می‌شود.
                 // v20 (2): packId با توکن ذخیره می‌شود تا وریفایِ
                 // دوباره بدون packs() باشد.
+                // v21 (3): pendingId هم با توکن ذخیره می‌شود تا وریفایِ
+                // دوباره همان ردیف pending را وصل کند.
                 val packId = packs.firstOrNull { it.bazaar_sku == purchase.sku }?.id
-                Billing.persistUnverifiedPurchase(context, purchase, packId = packId)
+                Billing.persistUnverifiedPurchase(context, purchase, packId = packId, pendingId = pendingPurchaseId)
                 val gift = Billing.verifyAndConsume(context, purchase, packId = packId, pendingId = pendingPurchaseId)
                 pendingPurchaseId = null
                 onPurchased()
@@ -197,6 +199,11 @@ fun PacksSheet(
                     }
                     // v19 (5): پک همین‌جا معلوم است — وریفای دیگر
                     // packs() نمی‌زند.
+                    // v21 (3): توکن دوباره با pendingId ذخیره می‌شود —
+                    // persist درونیِ purchaseProduct شناسه‌ی pending را
+                    // ندارد؛ اگر اپ پیش از وریفای بسته شود، وریفایِ
+                    // دوباره باید همان ردیف را وصل کند، نه ردیف تازه.
+                    Billing.persistUnverifiedPurchase(context, purchase, packId = p.id, pendingId = pendingPurchaseId)
                     val gift = Billing.verifyAndConsume(context, purchase, packId = p.id, pendingId = pendingPurchaseId)
                     pendingPurchaseId = null
                     onPurchased()

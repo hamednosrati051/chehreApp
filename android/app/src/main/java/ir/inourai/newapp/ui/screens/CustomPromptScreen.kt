@@ -160,6 +160,9 @@ fun CustomPromptScreen(
     var cameraUri by remember { mutableStateOf<Uri?>(null) }
     var history by remember { mutableStateOf<List<String>>(emptyList()) }
     var balance by remember { mutableStateOf<Balance?>(null) }
+    // v21 (1): قیمت زنده‌ی بخش از سرور (app-config)؛ پیش‌فرض همان ۱۰ ثابت
+    // قدیمی است تا اگر خواندنش شکست خورد، نمایش و بررسی سکه عوض نشود.
+    var promptCoins by remember { mutableStateOf(CUSTOM_PROMPT_COINS) }
     var jobId by remember { mutableStateOf<Long?>(null) }
     var building by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
@@ -237,9 +240,23 @@ fun CustomPromptScreen(
         }
     }
 
+    // v21 (1): قیمت بخش از app-config خوانده می‌شود؛ شکست یعنی همان
+    // پیش‌فرض ۱۰ — نمایش و بررسی «سکه کافی» با عدد روز سرور است.
+    fun refreshPrice() {
+        scope.launch {
+            promptCoins = try {
+                Api.service.appConfig().custom_prompt_coins
+                    .takeIf { it > 0 } ?: CUSTOM_PROMPT_COINS
+            } catch (_: Exception) {
+                CUSTOM_PROMPT_COINS
+            }
+        }
+    }
+
     LaunchedEffect(Unit) {
         if (Session.token != null) {
             refreshBalance()
+            refreshPrice()
             try {
                 history = Api.service.myCustomPrompts()
             } catch (_: Exception) {
@@ -254,6 +271,7 @@ fun CustomPromptScreen(
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME && Session.token != null) {
                 refreshBalance()
+                refreshPrice()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -297,7 +315,7 @@ fun CustomPromptScreen(
     // سکه‌ی ناکافی: لاگین‌کرده و سکه‌اش از قیمت بخش کمتر است — قبل از
     // تلاش ساخت نشان داده می‌شود (هدیه اینجا مصرف نمی‌شود).
     val insufficient = Session.token != null && balance != null &&
-        (balance?.coins ?: 0) < CUSTOM_PROMPT_COINS
+        (balance?.coins ?: 0) < promptCoins
 
     // ساخت تصویر: پرامپت خالی/بلند اول سمت کاربر چک می‌شود؛ کلمه‌ی
     // ممنوعه (۴۲۲) سمت سرور است و متن دقیق خودش نشان داده می‌شود.
@@ -538,7 +556,7 @@ fun CustomPromptScreen(
                         Text("+ افزایش سکه", fontWeight = FontWeight.Bold)
                     }
                     Text(
-                        "هر ساخت ${toPersianDigits(CUSTOM_PROMPT_COINS)} سکه",
+                        "هر ساخت ${toPersianDigits(promptCoins)} سکه",
                         fontSize = 13.sp,
                         color = themed(Color.Gray, Color(0xFFAAB4C4)),
                         modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
@@ -562,7 +580,7 @@ fun CustomPromptScreen(
                             .padding(horizontal = 10.dp, vertical = 2.dp),
                     ) {
                         Text(
-                            "${toPersianDigits(CUSTOM_PROMPT_COINS)} سکه",
+                            "${toPersianDigits(promptCoins)} سکه",
                             color = Color.White,
                             fontSize = 13.sp,
                         )

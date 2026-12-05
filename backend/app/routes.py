@@ -1559,6 +1559,10 @@ def app_config():
     این endpoint را می‌خوانند؛ نسخه‌های قدیمی کاری با آن ندارند.
     v19: مقدار مایکت جدا (min_app_version_code_myket) هم برگردانده
     می‌شود؛ نبودن آن یعنی ۰ (در نسخه‌ی مایکت هیچ پاپ‌آپی).
+    v21: قیمت زنده‌ی «عکس سفارشی» (custom_prompt_coins) هم برگردانده
+    می‌شود تا اپ به‌جای ۱۰ ثابت، قیمت روز سرور را نشان دهد؛ همان
+    کمکی که موقع رزرو خوانده می‌شود (_custom_prompt_coins) — نبودن
+    یا نامعتبر بودنش یعنی ۱۰.
     """
     def _min_version(key):
         row = AppSetting.query.get(key)
@@ -1571,6 +1575,7 @@ def app_config():
     return jsonify({
         "min_app_version_code": _min_version("min_app_version_code"),
         "min_app_version_code_myket": _min_version("min_app_version_code_myket"),
+        "custom_prompt_coins": _custom_prompt_coins(),
     })
 
 

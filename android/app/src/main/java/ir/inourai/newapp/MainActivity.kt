@@ -104,6 +104,7 @@ import ir.inourai.newapp.ui.screens.LoginScreen
 import ir.inourai.newapp.ui.screens.MyMediaReset
 import ir.inourai.newapp.ui.screens.MyMediaScreen
 import ir.inourai.newapp.ui.screens.NewTicketScreen
+import ir.inourai.newapp.ui.screens.ProfileRefresh
 import ir.inourai.newapp.ui.screens.ProfileScreen
 import ir.inourai.newapp.ui.screens.ResultScreen
 import ir.inourai.newapp.ui.screens.ResultSwipeContext
@@ -469,7 +470,7 @@ fun App(initialGenId: Long = -1L) {
                                 NavTab(Icons.Rounded.AutoAwesome, "عکس سفارشی", route == Dest.CUSTOM_PROMPT) { goToTab(Dest.CUSTOM_PROMPT) }
                                 NavTab(Icons.Rounded.PhotoLibrary, "نگارخانه", route == Dest.GALLERY) { GalleryReset.request(); goToTab(Dest.GALLERY) }
                                 NavTab(Icons.Rounded.Image, "تصاویر من", route == Dest.MY_MEDIA || route == Dest.WORLDS) { MyMediaReset.request(); goToTab(Dest.MY_MEDIA) }
-                                NavTab(Icons.Rounded.Person, "پروفایل", route == Dest.PROFILE) { goToTab(Dest.PROFILE) }
+                                NavTab(Icons.Rounded.Person, "پروفایل", route == Dest.PROFILE) { ProfileRefresh.request(); goToTab(Dest.PROFILE) }
                             }
                         }
                     }

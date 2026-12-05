@@ -577,11 +577,16 @@ open class StoreBilling(
      *  فقط یک خریدِ در انتظار نگه داشته می‌شود (آخرین)؛ وریفای
      *  سروری idempotent است، پس تلاشِ دوباره بی‌خطر است.
      *  v20 (2): packId هم با توکن ذخیره می‌شود تا وریفایِ دوباره
-     *  بدون packs() انجام شود. */
+     *  بدون packs() انجام شود.
+     *  v21 (3): pendingId هم با توکن ذخیره می‌شود تا وریفایِ دوباره
+     *  همان ردیف pending را وصل کند و سرور ردیف تازه‌ی یتیم نسازد
+     *  (قبلاً pendingId فقط در حافظه‌ی موقت شیت بود و با ساخته‌شدنِ
+     *  دوباره‌ی شیت یا وریفای از resume گم می‌شد). */
     fun persistUnverifiedPurchase(
         context: Context,
         purchase: OwnedPurchase,
         packId: Long? = null,
+        pendingId: Long? = null,
     ) {
         try {
             val editor = context.getSharedPreferences("chehre_pending_verify", Context.MODE_PRIVATE)
@@ -591,6 +596,7 @@ open class StoreBilling(
                 .putString("purchase_data", purchase.purchaseData)
                 .putString("signature", purchase.signature)
             if (packId != null) editor.putLong("pack_id", packId) else editor.remove("pack_id")
+            if (pendingId != null) editor.putLong("pending_id", pendingId) else editor.remove("pending_id")
             editor.apply()
         } catch (_: Exception) {
         }
@@ -604,7 +610,7 @@ open class StoreBilling(
         }
     }
 
-    private fun loadPersistedUnverifiedPurchase(context: Context): Pair<OwnedPurchase, Long?>? {
+    private fun loadPersistedUnverifiedPurchase(context: Context): Triple<OwnedPurchase, Long?, Long?>? {
         return try {
             val prefs = context.getSharedPreferences(
                 "chehre_pending_verify",
@@ -620,7 +626,9 @@ open class StoreBilling(
             )
             // ردیف‌های ذخیره‌شده‌ی پیش از v20 شناسه‌ی پک ندارند (-1 یعنی ندارد).
             val packId = prefs.getLong("pack_id", -1L).takeIf { it >= 0 }
-            purchase to packId
+            // ردیف‌های ذخیره‌شده‌ی پیش از v21 شناسه‌ی pending ندارند.
+            val pendingId = prefs.getLong("pending_id", -1L).takeIf { it >= 0 }
+            Triple(purchase, packId, pendingId)
         } catch (_: Exception) {
             null
         }
@@ -631,9 +639,11 @@ open class StoreBilling(
      *  در resume بعدی دوباره تلاش کند (توکن پاک نمی‌شود).
      *  v20 (2): packId ذخیره‌شده با توکن می‌آید — بدون packs().
      *  اگر ردیف قدیمیِ بدون packId بود، اینجا وریفای نمی‌شود؛
-     *  بازیابیِ owned در همان resume آن را وریفای می‌کند. */
+     *  بازیابیِ owned در همان resume آن را وریفای می‌کند.
+     *  v21 (3): pendingId ذخیره‌شده هم با توکن می‌آید تا وریفایِ
+     *  دوباره همان ردیف pending را وصل کند، نه اینکه ردیف تازه بسازد. */
     suspend fun retryPendingVerify(context: Context): Boolean {
-        val (purchase, packId) = loadPersistedUnverifiedPurchase(context) ?: return false
+        val (purchase, packId, pendingId) = loadPersistedUnverifiedPurchase(context) ?: return false
         if (packId == null) {
             Log.w(
                 "ChehreSazBilling",
@@ -642,7 +652,7 @@ open class StoreBilling(
             )
             return false
         }
-        verifyAndConsume(context, purchase, packId = packId)
+        verifyAndConsume(context, purchase, packId = packId, pendingId = pendingId)
         return true
     }
 
@@ -964,12 +974,15 @@ object Billing {
         delegate.parsePurchaseResult(data)
 
     /** v19 (5): ذخیره‌ی توکنِ وریفای‌نشده (هر دو SDK موقع موفقیتِ خرید
-     *  صدایش می‌زنند) + وریفایِ دوباره‌اش در resume بعدی. */
+     *  صدایش می‌زنند) + وریفایِ دوباره‌اش در resume بعدی.
+     *  v21 (3): pendingId هم با توکن ذخیره می‌شود (پیش‌فرض null یعنی
+     *  همان رفتار قدیمی؛ مایکت ردیف pending نمی‌سازد). */
     fun persistUnverifiedPurchase(
         context: Context,
         purchase: OwnedPurchase,
         packId: Long? = null,
-    ) = delegate.persistUnverifiedPurchase(context, purchase, packId)
+        pendingId: Long? = null,
+    ) = delegate.persistUnverifiedPurchase(context, purchase, packId, pendingId)
 
     suspend fun retryPendingVerify(context: Context): Boolean =
         delegate.retryPendingVerify(context)
