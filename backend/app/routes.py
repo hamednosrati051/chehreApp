@@ -469,7 +469,7 @@ def list_categories():
 def list_worlds():
     worlds = (
         AppWorld.query.filter_by(is_active=True)
-        .order_by(AppWorld.is_featured.desc(), AppWorld.sort_order)
+        .order_by(AppWorld.is_featured.desc(), AppWorld.sort_order.desc())
         .all()
     )
     # پرچم‌های تازه (نسخه‌ی ۱۰، افزایشی): نبودن ردیف یعنی خودکار.
