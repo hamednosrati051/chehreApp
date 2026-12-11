@@ -909,6 +909,9 @@ def create_generation_with_image():
             filename = os.path.splitext(filename)[0] + ".jpg"
         except Exception:
             return jsonify({"error": "heic conversion failed"}), 400
+    # عکس کجِ برچسب‌دار (EXIF Orientation) همین‌جا صاف شود تا مدل
+    # ورودی کج نگیرد؛ بقیه دست‌نخورده عبور می‌کنند.
+    raw, filename = _normalize_orientation(raw, filename)
     model = _main_image_model()
     if not model or not model.is_active:
         return jsonify({"error": "model not active"}), 409
@@ -1406,6 +1409,31 @@ def _is_heif(raw: bytes) -> bool:
     return len(raw) >= 12 and raw[4:8] == b"ftyp" and raw[8:12] in _HEIF_BRANDS
 
 
+def _normalize_orientation(raw: bytes, filename: str):
+    """جهت عکس را موقع آپلود صاف کن (فقط با برچسب چرخش معتبر).
+
+    بعضی گوشی‌ها عکس را کج ذخیره می‌کنند و فقط برچسب EXIF Orientation
+    می‌گذارند؛ ارائه‌دهنده برچسب را نمی‌خواند و خروجی کج می‌شود (نسل
+    12335). فقط عکس‌هایی دست می‌خورند که برچسب چرخش معتبر (۲ تا ۸)
+    دارند؛ بقیه بایت‌به‌بایت مثل قبل ذخیره می‌شوند. هر خطایی یعنی
+    ذخیره‌ی خام مثل قبل — آپلود هرگز به‌خاطر این تابع رد نمی‌شود.
+    """
+    try:
+        import io as _io
+
+        from PIL import Image, ImageOps
+
+        img = Image.open(_io.BytesIO(raw))
+        if img.getexif().get(274) not in (2, 3, 4, 5, 6, 7, 8):
+            return raw, filename
+        img = ImageOps.exif_transpose(img).convert("RGB")
+        buf = _io.BytesIO()
+        img.save(buf, format="JPEG", quality=90)
+        return buf.getvalue(), os.path.splitext(filename)[0] + ".jpg"
+    except Exception:
+        return raw, filename
+
+
 @uploads_bp.post("/uploads")
 @require_auth
 def upload():
@@ -1421,7 +1449,8 @@ def upload():
     if _is_heif(raw):
         # آیفون HEIC می‌فرستد و ارائه‌دهنده قبولش نمی‌کند؛ همان‌جا به JPEG
         # تبدیلش کن تا نسل بعداً با Invalid image data نگیرد. بقیه‌ی نوع‌ها
-        # دست‌نخورده عبور می‌کنند و داور نهایی ارائه‌دهنده است.
+        # دست‌نخورده عبور می‌کنند و داور نهایی ارائه‌دهنده است؛ فقط عکس
+        # کجِ برچسب‌دار (EXIF Orientation) در خط بعد صاف می‌شود.
         try:
             import io as _io
 
@@ -1436,6 +1465,7 @@ def upload():
             filename = os.path.splitext(filename)[0] + ".jpg"
         except Exception:
             return jsonify({"error": "heic conversion failed"}), 400
+    raw, filename = _normalize_orientation(raw, filename)
     url = storage_svc.upload_bytes(raw, filename)
     return jsonify({"url": url})
 
