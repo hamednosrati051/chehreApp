@@ -59,6 +59,13 @@ DOWNLOAD_ATTEMPTS = 3
 DOWNLOAD_BACKOFFS = (2, 5)
 DOWNLOAD_TIMEOUT = 30
 
+# مهلت مدل اول هدیه (تصمیم مالک ۲۰۲۶-۱۲-۱۳): اگر مدل اول زنجیره‌ی
+# هدیه هنگ کند، تایم‌اوت پیش‌فرض ۳۰۰ ثانیه‌ای از سقف ۲۵۰ ثانیه‌ای
+# سویپر دیرتر است و نتیجه‌ی fallback دور ریخته می‌شود. با مهلت ۹۰
+# ثانیه‌ای زود خطا می‌دهد و زنجیره‌ی رایگان قبل از سویپر می‌رسد.
+# فقط تلاش اول نسل هدیه؛ fallbackها و مسیر پولی دست‌نخورده‌اند.
+GIFT_FIRST_MODEL_TIMEOUT = 90
+
 
 def _download_to_temp(url):
     last_exc = None
@@ -279,26 +286,46 @@ def process_image_job(generation_id):
             prompt = gen.user_prompt or (world.hidden_prompt if world else None)
             if not prompt:
                 raise RuntimeError("no prompt for generation")
+            # زنجیره‌ی هدیه یک‌بار حساب می‌شود: هم برای مهلت تلاش اول
+            # (فقط نسل هدیه) هم برای fallback در except پایین.
+            gift_chain = _gift_models_chain(gen)
             local = None
             try:
                 if gen.input_url:
                     local = _download_to_temp(gen.input_url)
-                    run = lambda m: image_svc.edit_image(m, local, prompt)
+
+                    def run(m, timeout=None):
+                        if timeout is None:
+                            return image_svc.edit_image(m, local, prompt)
+                        return image_svc.edit_image(
+                            m, local, prompt, timeout=timeout
+                        )
+
                 else:
                     # بدون عکس = تولید متنی (فقط نسل سفارشی؛ دنیاها
                     # همیشه input_url دارند).
-                    run = lambda m: image_svc.generate_image(m, prompt)
+                    def run(m, timeout=None):
+                        if timeout is None:
+                            return image_svc.generate_image(m, prompt)
+                        return image_svc.generate_image(
+                            m, prompt, timeout=timeout
+                        )
+
                 try:
-                    out = run(model)
+                    # تلاش اول نسل هدیه مهلت ۹۰ ثانیه‌ای دارد تا اگر مدل
+                    # اول هنگ کرد، fallback رایگان قبل از سویپر برسد.
+                    out = (
+                        run(model, GIFT_FIRST_MODEL_TIMEOUT)
+                        if gift_chain
+                        else run(model)
+                    )
                 except Exception:
                     # هدیه: زنجیره‌ی مدل‌های هدیه (اسلات ۱ تا ۵) را به
                     # ترتیب امتحان کن — مدلی که همین‌الان خطا داد رد
                     # می‌شود؛ پولی: مدل پولی دوم (v19)؛ اگر هیچ‌کدام
                     # نشد، نسل ناموفق می‌شود (مثل قبل) و رزرو برمی‌گردد.
                     candidates = [
-                        c
-                        for c in _gift_models_chain(gen)
-                        if c.id != gen.model_id
+                        c for c in gift_chain if c.id != gen.model_id
                     ]
                     if not candidates:
                         paid = _secondary_paid_model(gen)

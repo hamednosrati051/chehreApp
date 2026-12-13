@@ -45,14 +45,14 @@ def _parse_image_result(resp, what="image-edit"):
     return result
 
 
-def _call(model_row, files, data):
+def _call(model_row, files, data, timeout=None):
     api_key, base_url, _ = _model_creds(model_row)
     resp = requests.post(
         f"{base_url}/images/edits",
         headers={"Authorization": f"Bearer {api_key}"},
         files=files,
         data=data,
-        timeout=300,
+        timeout=timeout or 300,
     )
     return _parse_image_result(resp, "image-edit")
 
@@ -80,7 +80,7 @@ def _parse_chat_image_result(payload, what="chat image-edit"):
     return result
 
 
-def _edit_via_chat(model_row, image_path, prompt):
+def _edit_via_chat(model_row, image_path, prompt, timeout=None):
     """ویرایش با مدل‌های Gemini از راه v1/chat/completions (مثل نورا).
 
     پیام چندرسانه‌ای: متن پرامپت + عکس ورودی (base64)؛ خروجی در
@@ -118,7 +118,7 @@ def _edit_via_chat(model_row, image_path, prompt):
             ],
             "modalities": ["image", "text"],
         },
-        timeout=300,
+        timeout=timeout or 300,
     )
     if resp.status_code >= 400:
         raise RuntimeError(f"provider http {resp.status_code}: {resp.text[:500]}")
@@ -126,7 +126,7 @@ def _edit_via_chat(model_row, image_path, prompt):
     return _parse_chat_image_result(payload, "chat image-edit")
 
 
-def _generate_via_chat(model_row, prompt):
+def _generate_via_chat(model_row, prompt, timeout=None):
     """تولید متنی با مدل‌های Gemini از راه v1/chat/completions (متن تنها)."""
     api_key, base_url, model_name = _model_creds(model_row)
     resp = requests.post(
@@ -145,7 +145,7 @@ def _generate_via_chat(model_row, prompt):
             ],
             "modalities": ["image", "text"],
         },
-        timeout=300,
+        timeout=timeout or 300,
     )
     if resp.status_code >= 400:
         raise RuntimeError(f"provider http {resp.status_code}: {resp.text[:500]}")
@@ -153,7 +153,7 @@ def _generate_via_chat(model_row, prompt):
     return _parse_chat_image_result(payload, "chat image-generate")
 
 
-def _edit_via_cloudflare(model_row, image_path, prompt):
+def _edit_via_cloudflare(model_row, image_path, prompt, timeout=None):
     """ویرایش با Cloudflare Workers AI (FLUX.2 Klein 4B).
 
     ورودی باید کوچک‌تر از 512×512 باشد، پس سلفی اول کوچک می‌شود؛
@@ -180,7 +180,7 @@ def _edit_via_cloudflare(model_row, image_path, prompt):
         headers={"Authorization": f"Bearer {api_key}"},
         files={"input_image_0": ("input.jpg", data, "image/jpeg")},
         data={"prompt": "Use image 0 as the person. " + prompt},
-        timeout=300,
+        timeout=timeout or 300,
     )
     if resp.status_code >= 400:
         raise RuntimeError(f"provider http {resp.status_code}: {resp.text[:500]}")
@@ -194,7 +194,7 @@ def _edit_via_cloudflare(model_row, image_path, prompt):
     return {"b64_json": b64}
 
 
-def edit_image(model_row, image_path, prompt):
+def edit_image(model_row, image_path, prompt, timeout=None):
     """سلفی + پرامپت مخفی دنیا → تصویر سبک‌دار.
 
     مدل‌های Gemini (provider_type=chat_image_edit_gemini) از مسیر چت
@@ -202,13 +202,14 @@ def edit_image(model_row, image_path, prompt):
     Workers AI؛ بقیه (openai_compat) از /images/edits مثل قبل.
     """
     if (model_row.provider_type or "") == "cloudflare_workers_ai":
-        return _edit_via_cloudflare(model_row, image_path, prompt)
+        return _edit_via_cloudflare(model_row, image_path, prompt, timeout=timeout)
     if (model_row.provider_type or "") == "chat_image_edit_gemini":
-        return _edit_via_chat(model_row, image_path, prompt)
+        return _edit_via_chat(model_row, image_path, prompt, timeout=timeout)
     _, _, model_name = _model_creds(model_row)
     with open(image_path, "rb") as f:
         return _call(
             model_row,
+            timeout=timeout,
             files={"image": f},
             data={
                 "model": model_name,
@@ -220,7 +221,7 @@ def edit_image(model_row, image_path, prompt):
         )
 
 
-def generate_image(model_row, prompt):
+def generate_image(model_row, prompt, timeout=None):
     """تولید بدون تصویر مرجع («عکس سفارشی» بدون عکس).
 
     مدل‌های OpenAI-compatible از /images/generations (مثل نورا)؛
@@ -229,7 +230,7 @@ def generate_image(model_row, prompt):
     """
     ptype = model_row.provider_type or ""
     if ptype == "chat_image_edit_gemini":
-        return _generate_via_chat(model_row, prompt)
+        return _generate_via_chat(model_row, prompt, timeout=timeout)
     if ptype == "cloudflare_workers_ai":
         raise RuntimeError("text-to-image not supported for cloudflare model")
     api_key, base_url, model_name = _model_creds(model_row)
@@ -246,6 +247,6 @@ def generate_image(model_row, prompt):
             # moderation ثابت low — مثل edit_image.
             "moderation": "low",
         },
-        timeout=300,
+        timeout=timeout or 300,
     )
     return _parse_image_result(resp, "image-generation")
