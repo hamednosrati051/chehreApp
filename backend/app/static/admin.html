@@ -316,6 +316,7 @@
       <select id="gh-status"><option value="">همه وضعیت‌ها</option><option value="pending">در انتظار</option><option value="approved">تأییدشده</option><option value="rejected">ردشده</option></select>
       <button>اعمال فیلتر</button>
     </form>
+    <div style="margin-bottom:10px;"><button class="small danger" onclick="galleryDeleteRejected()">حذف ردشده‌ها</button></div>
     <div id="gh-list"></div>
     <div id="gh-pager"></div>
   </section>
@@ -993,6 +994,7 @@ function orphanGotoPage(p){ orphanPage = p; renderOrphansPage(); }
 function closeOrphanModal(){ $('orphanModal').classList.remove('on'); }
 async function orphansDeleteFromModal(){ await orphansDelete(); openOrphansModal(); }
 async function galleryRequeue(id){ try { await api('/admin/gallery/' + id + '/requeue', 'POST'); loadGhist(); } catch(err){ setMsg(err.message); } }
+async function galleryDeleteRejected(){ try { const res = await api('/admin/gallery?status=rejected&page=1'); if(!res.total){ setMsg('ردشده‌ای نیست.'); return; } if(!confirm(res.total + ' رکورد ردشده از تاریخچه گالری حذف شود؟ فایل عکس‌ها دست نمی‌خورند.')) return; const r = await api('/admin/gallery/rejected', 'DELETE'); setMsg(r.deleted + ' رکورد ردشده حذف شد.', true); ghPageNo = 1; loadGhist(); } catch(err){ setMsg(err.message); } }
 async function galleryDelete(id){ if(!confirm('ردیف گالری حذف شود؟')) return; try { await api('/admin/gallery/' + id, 'DELETE'); loadGhist(); } catch(err){ setMsg(err.message); } }
 async function galleryPublishBale(id){ if(!confirm('این عکس در کانال بله @iNourAi منتشر شود؟')) return; try { await api('/admin/gallery/' + id + '/publish-bale', 'POST'); loadGhist(); } catch(err){ setMsg(err.message); } }
 

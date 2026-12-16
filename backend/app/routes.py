@@ -3299,6 +3299,17 @@ def _publish_gallery_row_to_bale(row_id):
     )
 
 
+@admin_bp.delete("/admin/gallery/rejected")
+@require_admin
+def admin_gallery_delete_rejected():
+    """حذف یکجای رکوردهای ردشده از تاریخچه گالری؛ فایل عکس‌ها دست نمی‌خورند."""
+    deleted = AppGallery.query.filter_by(status="rejected").delete(
+        synchronize_session=False
+    )
+    db.session.commit()
+    return jsonify({"ok": True, "deleted": deleted})
+
+
 @admin_bp.delete("/admin/gallery/<int:row_id>")
 @require_admin
 def admin_gallery_delete(row_id):
