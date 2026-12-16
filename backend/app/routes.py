@@ -1482,6 +1482,8 @@ def my_gallery():
         .limit(50)
         .all()
     )
+    spent_ids = _spent_generation_ids([r.generation_id for r in rows])
+    worlds = _gallery_world_names([r.generation_id for r in rows])
     return jsonify(
         [
             {
@@ -4893,6 +4895,8 @@ def admin_gallery_all():
                 "user_id": r.user_id,
                 "mobile": users.get(r.user_id),
                 "generation_id": r.generation_id,
+                "world": worlds.get(r.generation_id),
+                "is_free": r.generation_id not in spent_ids,
                 "image_url": r.image_url,
                 "status": r.status,
                 "published_in_app": bool(r.published_in_app),
