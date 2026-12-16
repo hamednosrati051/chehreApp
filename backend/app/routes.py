@@ -1487,6 +1487,8 @@ def my_gallery():
             {
                 "id": r.id,
                 "generation_id": r.generation_id,
+                "world": worlds.get(r.generation_id),
+                "is_free": r.generation_id not in spent_ids,
                 "image_url": r.image_url,
                 "status": r.status,
                 "published_in_app": bool(r.published_in_app),
@@ -3139,6 +3141,20 @@ def admin_delete_pack(pack_id):
 # ---------------- admin: gallery (fully separate) ----------------
 
 
+def _gallery_world_names(gen_ids):
+    """نام دنیا برای هر generation_id گالری (تولید سفارشی = None)."""
+    ids = [g for g in gen_ids if g]
+    if not ids:
+        return {}
+    gens = AppGeneration.query.filter(AppGeneration.id.in_(ids)).all()
+    world_ids = {g.world_id for g in gens if g.world_id}
+    names = {
+        w.id: w.name
+        for w in AppWorld.query.filter(AppWorld.id.in_(world_ids)).all()
+    } if world_ids else {}
+    return {g.id: names.get(g.world_id) for g in gens}
+
+
 @admin_bp.get("/admin/gallery/pending")
 @require_admin
 def admin_gallery_pending():
@@ -3150,6 +3166,8 @@ def admin_gallery_pending():
     # ردیف‌های مرده پنهان می‌شوند: عکسی که فایلش روی دیسک نیست.
     if not current_app.config.get("S3_ENDPOINT"):
         rows = [r for r in rows if not r.image_url or _upload_file_exists(r.image_url)]
+    spent_ids = _spent_generation_ids([r.generation_id for r in rows])
+    worlds = _gallery_world_names([r.generation_id for r in rows])
     out = []
     for r in rows:
         user = AppUser.query.get(r.user_id)
@@ -3159,6 +3177,8 @@ def admin_gallery_pending():
                 "user_id": r.user_id,
                 "mobile": user.mobile if user else None,
                 "generation_id": r.generation_id,
+                "world": worlds.get(r.generation_id),
+                "is_free": r.generation_id not in spent_ids,
                 "image_url": r.image_url,
                 "status": r.status,
             }
@@ -4863,6 +4883,8 @@ def admin_gallery_all():
     rows, meta = _paginate_list(rows)
     users = {u.id: u.mobile for u in AppUser.query.all()}
     admins = {a.id: a.username for a in AppAdminUser.query.all()}
+    spent_ids = _spent_generation_ids([r.generation_id for r in rows])
+    worlds = _gallery_world_names([r.generation_id for r in rows])
     out = []
     for r in rows:
         out.append(
