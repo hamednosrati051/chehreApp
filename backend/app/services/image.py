@@ -90,9 +90,8 @@ def _edit_via_chat(model_row, image_path, prompt, timeout=None):
     import base64
 
     api_key, base_url, model_name = _model_creds(model_row)
-    with open(image_path, "rb") as f:
-        raw = f.read()
-    mime = "image/png" if raw[:8] == b"\x89PNG\r\n\x1a\n" else "image/jpeg"
+    raw = _resized_jpeg_bytes(image_path)
+    mime = "image/jpeg"
     image_b64 = base64.b64encode(raw).decode("ascii")
     resp = requests.post(
         f"{base_url}/chat/completions",
@@ -210,16 +209,7 @@ def _banana(model_row, prompt, image_path=None, timeout=None):
             "image_size": "1:1", "resolution": "1K"}
     if image_path:
         # ورودی را کوچک کن: سلفی بزرگ به‌صورت data URL رد می‌شود.
-        import io
-
-        from PIL import Image, ImageOps
-
-        with Image.open(image_path) as im:
-            im = ImageOps.exif_transpose(im).convert("RGB")
-            im.thumbnail((1024, 1024))
-            buf = io.BytesIO()
-            im.save(buf, "JPEG", quality=88)
-            raw = buf.getvalue()
+        raw = _resized_jpeg_bytes(image_path)
         body["image_urls"] = [
             "data:image/jpeg;base64," + base64.b64encode(raw).decode("ascii")]
         path = "/images/edits"
@@ -249,6 +239,20 @@ def _banana(model_row, prompt, image_path=None, timeout=None):
             raise RuntimeError(f"banana failed: {payload.get('error')}")
     raise RuntimeError("banana timeout")
 
+def _resized_jpeg_bytes(image_path, max_side=1024):
+    """عکس ورودی را به حداکثر ۱۰۲۴ پیکسل می‌رساند (همه مدل‌های پولی،
+    ۲۰۲۶-۱۲-۱۷): ارسال سریع‌تر، خطای کمتر، هزینه ورودی کمتر."""
+    import io
+
+    from PIL import Image, ImageOps
+
+    with Image.open(image_path) as im:
+        im = ImageOps.exif_transpose(im).convert("RGB")
+        im.thumbnail((max_side, max_side))
+        buf = io.BytesIO()
+        im.save(buf, "JPEG", quality=88)
+        return buf.getvalue()
+
 def edit_image(model_row, image_path, prompt, timeout=None):
     """سلفی + پرامپت مخفی دنیا → تصویر سبک‌دار.
 
@@ -263,19 +267,20 @@ def edit_image(model_row, image_path, prompt, timeout=None):
     if (model_row.provider_type or "") == "chat_image_edit_gemini":
         return _edit_via_chat(model_row, image_path, prompt, timeout=timeout)
     _, _, model_name = _model_creds(model_row)
-    with open(image_path, "rb") as f:
-        return _call(
-            model_row,
-            timeout=timeout,
-            files={"image": f},
-            data={
-                "model": model_name,
-                "prompt": prompt,
-                "quality": "medium",
-                # moderation ثابت low — تصمیم مالک (۱۴۰۴-۰۸-۰۵) برای ردهای ایمنی.
-                "moderation": "low",
-            },
-        )
+    import io
+
+    return _call(
+        model_row,
+        timeout=timeout,
+        files={"image": ("input.jpg", io.BytesIO(_resized_jpeg_bytes(image_path)), "image/jpeg")},
+        data={
+            "model": model_name,
+            "prompt": prompt,
+            "quality": "medium",
+            # moderation ثابت low — تصمیم مالک (۱۴۰۴-۰۸-۰۵) برای ردهای ایمنی.
+            "moderation": "low",
+        },
+    )
 
 
 def generate_image(model_row, prompt, timeout=None):
