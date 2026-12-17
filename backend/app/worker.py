@@ -327,7 +327,8 @@ def process_image_job(generation_id):
                         if gift_chain
                         else run(model)
                     )
-                except Exception:
+                except Exception as first_exc:
+                    print(f"gen {gen.id} model {gen.model_id} failed: {first_exc}", flush=True)
                     # هدیه: زنجیره‌ی مدل‌های هدیه (اسلات ۱ تا ۵) را به
                     # ترتیب امتحان کن — مدلی که همین‌الان خطا داد رد
                     # می‌شود؛ پولی: مدل پولی دوم (v19)؛ اگر هیچ‌کدام

@@ -209,11 +209,19 @@ def _banana(model_row, prompt, image_path=None, timeout=None):
     body = {"model": model_name, "prompt": prompt,
             "image_size": "1:1", "resolution": "1K"}
     if image_path:
-        with open(image_path, "rb") as f:
-            raw = f.read()
-        mime = "image/png" if raw[:8] == b"\x89PNG\r\n\x1a\n" else "image/jpeg"
+        # ورودی را کوچک کن: سلفی بزرگ به‌صورت data URL رد می‌شود.
+        import io
+
+        from PIL import Image, ImageOps
+
+        with Image.open(image_path) as im:
+            im = ImageOps.exif_transpose(im).convert("RGB")
+            im.thumbnail((1024, 1024))
+            buf = io.BytesIO()
+            im.save(buf, "JPEG", quality=88)
+            raw = buf.getvalue()
         body["image_urls"] = [
-            f"data:{mime};base64," + base64.b64encode(raw).decode("ascii")]
+            "data:image/jpeg;base64," + base64.b64encode(raw).decode("ascii")]
         path = "/images/edits"
     else:
         path = "/images/generations"
