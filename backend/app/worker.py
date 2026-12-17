@@ -281,9 +281,17 @@ def process_image_job(generation_id):
         try:
             world = AppWorld.query.get(gen.world_id) if gen.world_id else None
             model = AppModel.query.get(gen.model_id)
-            # پرامپت: سفارشی (user_prompt) یا مخفی دنیا؛ سفارشی هیچ قید
-            # اضافه‌ای ندارد و همان‌طور که نوشته شده به مدل می‌رود.
+            # پرامپت: سفارشی (user_prompt) یا مخفی دنیا. سفارشی فقط یک
+            # جمله‌ی شرطی تناسب می‌گیرد (۲۰۲۶-۱۲-۱۷، گزارش کاربر ۲۷۹۲:
+            # سر بزرگ‌تر از بدن)؛ اگر آدمی در صحنه نباشد اثری ندارد.
             prompt = gen.user_prompt or (world.hidden_prompt if world else None)
+            if gen.user_prompt:
+                prompt = prompt + (
+                    " If people appear in the image, keep natural human"
+                    " proportions: head size proportionate to the body,"
+                    " shoulders wider than the head, never enlarge the"
+                    " head or face, no caricature, no oversized head."
+                )
             if not prompt:
                 raise RuntimeError("no prompt for generation")
             # زنجیره‌ی هدیه یک‌بار حساب می‌شود: هم برای مهلت تلاش اول
