@@ -194,6 +194,53 @@ def _edit_via_cloudflare(model_row, image_path, prompt, timeout=None):
     return {"b64_json": b64}
 
 
+def _banana(model_row, prompt, image_path=None, timeout=None):
+    """BananaAI (api.bananaai.ir): async JSON API, poll task.
+
+    Edit takes image_urls (data URL works); generation prompt only.
+    1K square = 2.9 credits. Only successful output is charged.
+    """
+    import base64
+    import time
+
+    api_key, base_url, model_name = _model_creds(model_row)
+    headers = {"Authorization": f"Bearer {api_key}",
+               "Content-Type": "application/json"}
+    body = {"model": model_name, "prompt": prompt,
+            "image_size": "1:1", "resolution": "1K"}
+    if image_path:
+        with open(image_path, "rb") as f:
+            raw = f.read()
+        mime = "image/png" if raw[:8] == b"\x89PNG\r\n\x1a\n" else "image/jpeg"
+        body["image_urls"] = [
+            f"data:{mime};base64," + base64.b64encode(raw).decode("ascii")]
+        path = "/images/edits"
+    else:
+        path = "/images/generations"
+    resp = requests.post(f"{base_url}{path}", headers=headers, json=body,
+                         timeout=60)
+    if resp.status_code >= 400:
+        raise RuntimeError(f"provider http {resp.status_code}: {resp.text[:500]}")
+    task_id = resp.json().get("id")
+    if not task_id:
+        raise RuntimeError("unexpected banana response")
+    deadline = time.time() + (timeout or 300)
+    while time.time() < deadline:
+        time.sleep(5)
+        r = requests.get(f"{base_url}/tasks/{task_id}", headers=headers,
+                         timeout=60)
+        if r.status_code >= 400:
+            raise RuntimeError(f"provider http {r.status_code}: {r.text[:500]}")
+        payload = r.json()
+        if payload.get("status") == "completed":
+            images = payload.get("images") or []
+            if images:
+                return {"url": images[0]}
+            raise RuntimeError("unexpected banana response")
+        if payload.get("status") == "failed":
+            raise RuntimeError(f"banana failed: {payload.get('error')}")
+    raise RuntimeError("banana timeout")
+
 def edit_image(model_row, image_path, prompt, timeout=None):
     """سلفی + پرامپت مخفی دنیا → تصویر سبک‌دار.
 
@@ -201,6 +248,8 @@ def edit_image(model_row, image_path, prompt, timeout=None):
     می‌روند؛ Cloudflare (provider_type=cloudflare_workers_ai) از
     Workers AI؛ بقیه (openai_compat) از /images/edits مثل قبل.
     """
+    if (model_row.provider_type or "") == "bananaai":
+        return _banana(model_row, prompt, image_path=image_path, timeout=timeout)
     if (model_row.provider_type or "") == "cloudflare_workers_ai":
         return _edit_via_cloudflare(model_row, image_path, prompt, timeout=timeout)
     if (model_row.provider_type or "") == "chat_image_edit_gemini":
@@ -229,6 +278,8 @@ def generate_image(model_row, prompt, timeout=None):
     (مدل‌هایش edit-only) و خطا می‌دهد.
     """
     ptype = model_row.provider_type or ""
+    if ptype == "bananaai":
+        return _banana(model_row, prompt, timeout=timeout)
     if ptype == "chat_image_edit_gemini":
         return _generate_via_chat(model_row, prompt, timeout=timeout)
     if ptype == "cloudflare_workers_ai":
