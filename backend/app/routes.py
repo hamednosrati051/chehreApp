@@ -2549,6 +2549,26 @@ def admin_update_model(model_id):
     return jsonify(_model_public(m))
 
 
+@admin_bp.delete("/admin/models/<int:model_id>")
+@require_admin
+def admin_delete_model(model_id):
+    """حذف مدل از ادمین (۲۰۲۶-۱۲-۱۷). اگر مدل در تنظیمات نقش دارد
+    (اصلی/جایگزین/هدیه) حذف رد می‌شود تا تولید نشکند."""
+    m = AppModel.query.get(model_id)
+    if not m:
+        return jsonify({"error": "model not found"}), 404
+    role_keys = ("main_image_model_id", "main_image_model_id_2",
+                 "gift_image_model_id", "gift_image_model_id_2",
+                 "gift_image_model_id_3", "gift_image_model_id_4",
+                 "gift_image_model_id_5")
+    for k in role_keys:
+        if str(get_setting(k) or "") == str(model_id):
+            return jsonify({"error": "model is in use in settings: " + k}), 409
+    db.session.delete(m)
+    db.session.commit()
+    return jsonify({"ok": True, "deleted": model_id})
+
+
 # ---------------- public trends (home, no auth) ----------------
 
 
