@@ -4371,7 +4371,10 @@ def admin_list_purchases():
     query = AppPurchase.query.filter(AppPurchase.deleted_at.is_(None))
     status = request.args.get("status")
     if status:
-        query = query.filter_by(status=status)
+        query = query.filter(AppPurchase.status == status)
+    gateway = request.args.get("gateway")
+    if gateway:
+        query = query.filter(AppPurchase.gateway == gateway)
     mobile = (request.args.get("mobile") or "").strip()
     if mobile:
         digits = "".join(c for c in mobile if c.isdigit())
