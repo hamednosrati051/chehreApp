@@ -2562,7 +2562,8 @@ def admin_delete_model(model_id):
                  "gift_image_model_id_3", "gift_image_model_id_4",
                  "gift_image_model_id_5")
     for k in role_keys:
-        if str(get_setting(k) or "") == str(model_id):
+        row = AppSetting.query.get(k)
+        if row and str(row.value or "") == str(model_id):
             return jsonify({"error": "model is in use in settings: " + k}), 409
     db.session.delete(m)
     db.session.commit()
