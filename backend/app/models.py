@@ -413,6 +413,8 @@ class AppTrend(db.Model):
     # حلقه‌ی دور دایره‌های ترند دایره‌ای (نسخه‌ی ۱۰؛ پیش‌فرض روشن).
     # فقط ترندهای round را تحت تأثیر قرار می‌دهد؛ cardها بی‌اثرند.
     show_ring = db.Column(db.Boolean, default=True, nullable=False)
+    # غیرفعال موقت ترند (۲۰۲۶-۱۲-۱۷): از اپ پنهان می‌شود، عضویت‌ها می‌مانند.
+    is_active = db.Column(db.Boolean, default=True, nullable=False, server_default=db.true())
     created_at = db.Column(db.DateTime, server_default=db.func.now(), nullable=False)
 
 

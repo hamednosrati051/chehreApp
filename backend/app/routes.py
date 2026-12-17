@@ -2579,7 +2579,8 @@ def list_trends_public():
     خانه را می‌بیند). مرتب بر اساس sort_order؛ world_ids به ترتیب
     sort_order عضویت (پس از مرتب‌سازی ادمین)، در صورت تساوی id ردیف.
     شکل پاسخ مثل قبل است؛ فقط ترتیب idها عوض می‌شود."""
-    trends = AppTrend.query.order_by(AppTrend.sort_order, AppTrend.id).all()
+    trends = (AppTrend.query.filter(AppTrend.is_active.is_(True))
+              .order_by(AppTrend.sort_order, AppTrend.id).all())
     out = []
     for t in trends:
         rows = (
@@ -2641,6 +2642,7 @@ def _trend_admin(t):
         "sort_order": t.sort_order,
         "display_type": t.display_type,
         "show_ring": bool(t.show_ring),
+        "is_active": bool(t.is_active),
         "created_at": t.created_at.isoformat() if t.created_at else None,
         "world_ids": [m["id"] for m in members],
         "worlds": members,
@@ -2750,6 +2752,8 @@ def admin_update_trend(trend_id):
         t.display_type = body["display_type"]
     if "show_ring" in body:
         t.show_ring = bool(body["show_ring"])
+    if "is_active" in body:
+        t.is_active = bool(body["is_active"])
     if "sort_order" in body:
         try:
             t.sort_order = int(body["sort_order"])
