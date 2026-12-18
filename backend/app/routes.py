@@ -3411,6 +3411,10 @@ def admin_list_generations():
             for r in rows
             if r.output_url is None or _upload_file_exists(r.output_url)
         ]
+    gen_type = (request.args.get("type") or "").strip()
+    if gen_type in ("paid", "free"):
+        all_spent = _spent_generation_ids([r.id for r in rows])
+        rows = [r for r in rows if (r.id in all_spent) == (gen_type == "paid")]
     rows, meta = _paginate_list(rows)
     users = {u.id: u.mobile for u in AppUser.query.all()}
     bazaar_ids = {u.id: u.bazaar_account_id for u in AppUser.query.all()}
