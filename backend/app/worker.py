@@ -59,6 +59,24 @@ DOWNLOAD_ATTEMPTS = 3
 DOWNLOAD_BACKOFFS = (2, 5)
 DOWNLOAD_TIMEOUT = 30
 
+def _to_jpeg(data):
+    """خروجی مدل را JPEG کیفیت ۹۰ می‌کند تا حجم دیسک کم بماند
+    (۲۰۲۶-۱۲-۱۸). اگر تبدیل نشد، همان داده‌ی اصلی برمی‌گردد تا
+    تولید کاربر هیچ‌وقت به خاطر فشرده‌سازی خراب نشود."""
+    try:
+        import io
+
+        from PIL import Image, ImageOps
+
+        with Image.open(io.BytesIO(data)) as im:
+            im = ImageOps.exif_transpose(im).convert("RGB")
+            buf = io.BytesIO()
+            im.save(buf, format="JPEG", quality=90)
+            return buf.getvalue(), ".jpg"
+    except Exception:  # noqa: BLE001
+        return data, None
+
+
 # مهلت مدل اول هدیه (تصمیم مالک ۲۰۲۶-۱۲-۱۳): اگر مدل اول زنجیره‌ی
 # هدیه هنگ کند، تایم‌اوت پیش‌فرض ۳۰۰ ثانیه‌ای از سقف ۲۵۰ ثانیه‌ای
 # سویپر دیرتر است و نتیجه‌ی fallback دور ریخته می‌شود. با مهلت ۹۰
@@ -372,7 +390,8 @@ def process_image_job(generation_id):
                 try:
                     with open(tmp_out, "rb") as f:
                         data = f.read()
-                    ext = os.path.splitext(tmp_out)[1] or ".png"
+                    data, jpg_ext = _to_jpeg(data)
+                    ext = jpg_ext or os.path.splitext(tmp_out)[1] or ".png"
                     gen.output_url = storage_svc.upload_bytes(
                         data, f"result{ext}"
                     )
@@ -381,8 +400,9 @@ def process_image_job(generation_id):
             elif out.get("b64_json"):
                 import base64
 
+                data, jpg_ext = _to_jpeg(base64.b64decode(out["b64_json"]))
                 gen.output_url = storage_svc.upload_bytes(
-                    base64.b64decode(out["b64_json"]), "result.png"
+                    data, f"result{jpg_ext or '.png'}"
                 )
             else:
                 raise RuntimeError("unexpected image result")
