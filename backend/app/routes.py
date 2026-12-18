@@ -3249,6 +3249,21 @@ def admin_gallery_reject(row_id):
     return jsonify({"id": r.id, "status": r.status})
 
 
+@admin_bp.post("/admin/gallery/reject-all")
+@require_admin
+def admin_gallery_reject_all():
+    """رد همه‌ی عکس‌های در انتظار گالری با یک کلیک (فایل‌ها دست نمی‌خورند)."""
+    rows = AppGallery.query.filter_by(status="pending").all()
+    now = datetime.datetime.utcnow()
+    for r in rows:
+        r.status = "rejected"
+        r.published_in_app = False
+        r.reviewed_by_admin_id = _current_admin_id()
+        r.reviewed_at = now
+    db.session.commit()
+    return jsonify({"rejected": len(rows)})
+
+
 @admin_bp.post("/admin/gallery/<int:row_id>/requeue")
 @require_admin
 def admin_gallery_requeue(row_id):
@@ -4631,12 +4646,14 @@ def admin_list_reports():
             or _upload_file_exists(gens[r.generation_id].output_url)
         ]
     rows, meta = _paginate_list(rows)
+    spent_ids = _spent_generation_ids([r.generation_id for r in rows])
     return jsonify(
         {
             "items": [
                 {
                     "id": r.id,
                     "generation_id": r.generation_id,
+                    "is_free": r.generation_id not in spent_ids,
                     "image_url": (
                         gens[r.generation_id].output_url
                         if r.generation_id in gens else None

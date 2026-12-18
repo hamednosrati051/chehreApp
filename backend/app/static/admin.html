@@ -308,6 +308,7 @@
 
   <section id="gallery">
     <h2>عکس‌های در انتظار تأیید</h2>
+    <div style="margin-bottom:10px;"><button class="small danger" onclick="galleryRejectAll()">رد همه</button></div>
     <div id="g-list"></div>
   </section>
 
@@ -934,8 +935,8 @@ let rpPageNo = 1;
 function rpPage(n){ if(n < 1) return; rpPageNo = n; loadReports(); }
 const reportFa = {pending: 'در انتظار', reviewed: 'بررسی‌شده', dismissed: 'ردشده'};
 async function loadReports(){ const res = await api('/admin/reports?page=' + rpPageNo);
-  $('rp-list').innerHTML = res.items.length ? `<table><tr><th></th><th>id</th><th>عکس</th><th>گزارش‌دهنده</th><th>دلیل</th><th>وضعیت</th><th>تاریخ</th><th></th></tr>` +
-    res.items.map(r => `<tr><td><input type="checkbox" class="rp-check" value="${r.id}"></td><td>${r.id}</td><td>${r.image_url ? `<img class="thumb" src="${esc(r.image_url)}" onclick="openLightbox(this.src)" style="cursor:pointer;">` : '—'}</td><td>${r.user_id}</td><td>${esc(r.reason) || '—'}</td><td>${reportFa[r.status] || esc(r.status)}</td><td class="muted">${esc(faDate(r.created_at))}</td><td>${r.status === 'pending' ? `<button class="small gold" onclick="reportAct(${r.id},'reviewed')">بررسی شد</button> <button class="small danger" onclick="reportAct(${r.id},'dismissed')">رد گزارش</button>` : ''}</td></tr>`).join('') + '</table>' : '<p class="muted">گزارشی نیست.</p>';
+  $('rp-list').innerHTML = res.items.length ? `<table><tr><th></th><th>id</th><th>عکس</th><th>گزارش‌دهنده</th><th>نوع</th><th>دلیل</th><th>وضعیت</th><th>تاریخ</th><th></th></tr>` +
+    res.items.map(r => `<tr><td><input type="checkbox" class="rp-check" value="${r.id}"></td><td>${r.id}</td><td>${r.image_url ? `<img class="thumb" src="${esc(r.image_url)}" onclick="openLightbox(this.src)" style="cursor:pointer;">` : '—'}</td><td>${r.user_id}</td><td>${r.is_free ? 'رایگان' : 'پولی'}</td><td>${esc(r.reason) || '—'}</td><td>${reportFa[r.status] || esc(r.status)}</td><td class="muted">${esc(faDate(r.created_at))}</td><td>${r.status === 'pending' ? `<button class="small gold" onclick="reportAct(${r.id},'reviewed')">بررسی شد</button> <button class="small danger" onclick="reportAct(${r.id},'dismissed')">رد گزارش</button>` : ''}</td></tr>`).join('') + '</table>' : '<p class="muted">گزارشی نیست.</p>';
   $('rp-pager').innerHTML = pagerHTML('rp', res); }
 async function reportAct(id, st){ try { await api('/admin/reports/' + id, 'PATCH', {status: st}); loadReports(); } catch(err){ setMsg(err.message); } }
 function rpChecked(){ return [...document.querySelectorAll('.rp-check:checked')].map(c => +c.value); }
@@ -957,6 +958,7 @@ async function ticketDelete(id){ if(!confirm('تیکت ' + id + ' با همه‌
 async function loadGallery(){ const rows = await api('/admin/gallery/pending');
   $('g-list').innerHTML = rows.length ? rows.map(r => `<div style="display:flex;gap:12px;align-items:center;margin-bottom:12px;flex-wrap:wrap;"><img class="thumb" src="${esc(r.image_url)}" data-cap="${esc('موبایل: ' + (r.mobile || '—') + ' | generation: ' + r.generation_id)}" onclick="openLightbox(this.src, this.dataset.cap)" style="cursor:pointer;"><div>موبایل: ${esc(r.mobile)}<br><span class="muted"><a href="javascript:void(0)" onclick="showTab('users');loadUserDetail(${r.user_id})" style="color:#E8B84B">کاربر ${r.user_id}</a> | دنیا: ${esc(r.world || 'عکس سفارشی')} | ${r.is_free ? 'رایگان' : 'پولی'}</span></div><button class="small gold" onclick="galleryAct(${r.id},'approve')">تأیید</button><input id="gr-${r.id}" placeholder="دلیل رد (اختیاری)" style="min-width:180px;"><button class="small danger" onclick="galleryReject(${r.id})">رد</button></div>`).join('') : '<p class="muted">عکس در انتظاری نیست.</p>'; }
 async function galleryAct(id, act){ try { await api('/admin/gallery/' + id + '/' + act, 'POST'); loadGallery(); } catch(err){ setMsg(err.message); } }
+async function galleryRejectAll(){ try { const rows = await api('/admin/gallery/pending'); if(!rows.length){ setMsg('عکس در انتظاری نیست.'); return; } if(!confirm('هر ' + rows.length + ' عکس در انتظار رد شود؟')) return; const r = await api('/admin/gallery/reject-all', 'POST'); setMsg(r.rejected + ' عکس رد شد.', true); loadGallery(); } catch(err){ setMsg(err.message); } }
 async function galleryReject(id){ try { await api('/admin/gallery/' + id + '/reject', 'POST', {reason: $('gr-' + id).value.trim() || null}); loadGallery(); } catch(err){ setMsg(err.message); } }
 
 let ghPageNo = 1;
