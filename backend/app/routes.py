@@ -1252,12 +1252,12 @@ def custom_prompt_suggest():
         except (TypeError, ValueError):
             continue
         m = AppModel.query.get(mid)
-        if m and m.is_active and m.provider_type == "cloudflare_text" and m not in selected:
+        if m and m.is_active and m.provider_type in ("cloudflare_text", "groq_text") and m not in selected:
             selected.append(m)
     # بقیه مدل‌های متنی فعال (پشتیبان ۲/۳ و...) بعد از انتخاب‌های ادمین
     extra_text = (
         AppModel.query.filter(
-            AppModel.provider_type == "cloudflare_text",
+            AppModel.provider_type.in_(("cloudflare_text", "groq_text")),
             AppModel.is_active.is_(True),
         )
         .order_by(AppModel.id)
@@ -1296,6 +1296,31 @@ def custom_prompt_suggest():
         except Exception:
             continue
         if not api_key or not base_url:
+            continue
+        if row.provider_type == "groq_text":
+            # Groq سازگار با OpenAI: کلید در config_json و مدل از ردیف
+            try:
+                resp = requests.post(
+                    "https://api.groq.com/openai/v1/chat/completions",
+                    headers={"Authorization": f"Bearer {api_key}"},
+                    json={
+                        "model": row.provider_model_name or "openai/gpt-oss-120b",
+                        "messages": messages,
+                        "max_tokens": 600,
+                    },
+                    timeout=60,
+                )
+            except Exception:
+                continue
+            if resp.status_code >= 400:
+                continue
+            try:
+                text = _cloudflare_text_response(resp.json())
+            except Exception:
+                continue
+            suggestions = _parse_suggestions(text)
+            if len(suggestions) >= 2:
+                return jsonify({"suggestions": suggestions[:2]})
             continue
         names = []
         if row.provider_type == "cloudflare_text" and row.provider_model_name:
@@ -4277,7 +4302,7 @@ def admin_update_settings():
         except (TypeError, ValueError):
             return jsonify({"error": "model id must be an integer"}), 400
         m = AppModel.query.get(mid)
-        if not m or not m.is_active or m.provider_type != "cloudflare_text":
+        if not m or not m.is_active or m.provider_type not in ("cloudflare_text", "groq_text"):
             return jsonify({"error": "text model not found or not active"}), 400
         body["value"] = str(mid)
     if body["key"] in ("min_app_version_code", "min_app_version_code_myket"):
@@ -5244,8 +5269,8 @@ def admin_create_model():
             return jsonify({"error": f"{field} required"}), 400
     if body["capability"] not in ("generate_image", "edit_image", "image", "text"):
         return jsonify({"error": "invalid capability"}), 400
-    if body["capability"] == "text" and body.get("provider_type") != "cloudflare_text":
-        return jsonify({"error": "text models must use cloudflare_text"}), 400
+    if body["capability"] == "text" and body.get("provider_type") not in ("cloudflare_text", "groq_text"):
+        return jsonify({"error": "text models must use cloudflare_text or groq_text"}), 400
     if body.get("kind") not in (None, "image"):
         return jsonify({"error": "app models are image-only"}), 400
     slug = (body.get("slug") or "").strip() or _slugify(body["name"])
