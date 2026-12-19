@@ -246,6 +246,20 @@ def require_auth(f):
     return wrapper
 
 
+def _optional_user_id():
+    """آیدی کاربر از توکن اگر معتبر باشد، وگرنه None (برای endpoint عمومی)."""
+    auth = request.headers.get("Authorization", "")
+    if not auth.startswith("Bearer "):
+        return None
+    try:
+        data = jwt.decode(
+            auth[7:], current_app.config["SECRET_KEY"], algorithms=["HS256"]
+        )
+        return int(data["sub"])
+    except Exception:
+        return None
+
+
 def _admin_jwt_ok(tok):
     """توکن JWT ادمین (صادرشده از لاگین یوزر/پسورد) معتبر است؟"""
     try:
@@ -545,8 +559,15 @@ def register_device_token():
 
 @content_bp.get("/announcements")
 def list_announcements_public():
+    uid = _optional_user_id()
     rows = (
         AppAnnouncement.query.filter_by(active=True)
+        .filter(
+            db.or_(
+                AppAnnouncement.target_user_id.is_(None),
+                AppAnnouncement.target_user_id == uid,
+            )
+        )
         .order_by(AppAnnouncement.id.desc())
         .all()
     )
@@ -563,7 +584,11 @@ def _announcement_public(a):
 
 
 def _announcement_admin(a):
-    return {**_announcement_public(a), "active": bool(a.active)}
+    return {
+        **_announcement_public(a),
+        "active": bool(a.active),
+        "target_user_id": a.target_user_id,
+    }
 
 
 # ---------------- favorites ----------------
@@ -5108,7 +5133,17 @@ def admin_create_announcement():
     text = (body.get("body") or "").strip()
     if not title or not text:
         return jsonify({"error": "title and body required"}), 400
-    a = AppAnnouncement(title=title, body=text, active=True)
+    target = body.get("target_user_id")
+    if target in ("", None):
+        target = None
+    else:
+        try:
+            target = int(target)
+        except (TypeError, ValueError):
+            return jsonify({"error": "target_user_id invalid"}), 400
+        if not AppUser.query.get(target):
+            return jsonify({"error": "target user not found"}), 400
+    a = AppAnnouncement(title=title, body=text, active=True, target_user_id=target)
     db.session.add(a)
     db.session.commit()
     return jsonify(_announcement_admin(a)), 201

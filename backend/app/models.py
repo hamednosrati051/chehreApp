@@ -502,6 +502,7 @@ class AppAnnouncement(db.Model):
     title = db.Column(db.String(200), nullable=False)
     body = db.Column(db.Text, nullable=False)
     active = db.Column(db.Boolean, default=True, nullable=False)
+    target_user_id = db.Column(db.BigInteger, nullable=True)
     created_at = db.Column(db.DateTime, server_default=db.func.now(), nullable=False)
 
 

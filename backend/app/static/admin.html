@@ -497,6 +497,7 @@
     <h3>اطلاعیه‌ی درون‌برنامه‌ای جدید</h3>
     <form class="grid" onsubmit="saveAnnouncement(event)">
       <input id="an-title" placeholder="عنوان" class="full" required>
+      <input id="an-target" placeholder="آیدی کاربر هدف (خالی = همه کاربران)" class="full" inputmode="numeric">
       <textarea id="an-body" placeholder="متن" class="full" required></textarea>
       <button>ساخت اطلاعیه</button>
     </form>
@@ -1144,9 +1145,9 @@ async function loadPublicSettings(){ try { const ss = await api('/admin/settings
 } catch(_){} }
 
 async function loadNotifs(){ const rows = await api('/admin/announcements');
-  $('an-list').innerHTML = rows.length ? `<table><tr><th>عنوان</th><th>متن</th><th>فعال</th><th>تاریخ</th><th></th></tr>` +
-    rows.map(a => `<tr><td>${esc(a.title)}</td><td>${esc(a.body)}</td><td>${a.active ? '✓' : '—'}</td><td class="muted">${esc(faDate(a.created_at))}</td><td><button class="small" onclick="toggleAnnouncement(${a.id}, ${!a.active})">${a.active ? 'غیرفعال' : 'فعال'}</button> <button class="small danger" onclick="delAnnouncement(${a.id})">حذف</button></td></tr>`).join('') + '</table>' : '<p class="muted">اطلاعیه‌ای نیست.</p>'; loadPushHistory(); }
-async function saveAnnouncement(e){ e.preventDefault(); try { await api('/admin/announcements', 'POST', {title: $('an-title').value.trim(), body: $('an-body').value.trim()}); setMsg('اطلاعیه ساخته شد.', true); $('an-title').value = ''; $('an-body').value = ''; loadNotifs(); } catch(err){ setMsg(err.message); } }
+  $('an-list').innerHTML = rows.length ? `<table><tr><th>عنوان</th><th>متن</th><th>کاربر هدف</th><th>فعال</th><th>تاریخ</th><th></th></tr>` +
+    rows.map(a => `<tr><td>${esc(a.title)}</td><td>${esc(a.body)}</td><td>${a.target_user_id ?? 'همه'}</td><td>${a.active ? '✓' : '—'}</td><td class="muted">${esc(faDate(a.created_at))}</td><td><button class="small" onclick="toggleAnnouncement(${a.id}, ${!a.active})">${a.active ? 'غیرفعال' : 'فعال'}</button> <button class="small danger" onclick="delAnnouncement(${a.id})">حذف</button></td></tr>`).join('') + '</table>' : '<p class="muted">اطلاعیه‌ای نیست.</p>'; loadPushHistory(); }
+async function saveAnnouncement(e){ e.preventDefault(); try { await api('/admin/announcements', 'POST', {title: $('an-title').value.trim(), body: $('an-body').value.trim(), target_user_id: $('an-target').value.trim() || null}); setMsg('اطلاعیه ساخته شد.', true); $('an-title').value = ''; $('an-body').value = ''; $('an-target').value = ''; loadNotifs(); } catch(err){ setMsg(err.message); } }
 async function toggleAnnouncement(id, on){ try { await api('/admin/announcements/' + id, 'PATCH', {active: on}); loadNotifs(); } catch(err){ setMsg(err.message); } }
 async function delAnnouncement(id){ if(!confirm('اطلاعیه حذف شود؟')) return; try { await api('/admin/announcements/' + id, 'DELETE'); loadNotifs(); } catch(err){ setMsg(err.message); } }
 async function sendPush(e){ e.preventDefault(); try { const r = await api('/admin/notifications/send', 'POST', {title: $('n-title').value.trim(), body: $('n-body').value.trim()}); $('n-result').textContent = 'ارسال در پس‌زمینه شروع شد؛ ' + r.total + ' دستگاه در صف است…'; setMsg('پوش در صف ارسال قرار گرفت.', true); pollPush(r.job_id); loadPushHistory(); } catch(err){ $('n-result').textContent = 'خطا: ' + err.message; setMsg(err.message); } }
