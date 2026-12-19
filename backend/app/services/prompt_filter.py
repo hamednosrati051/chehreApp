@@ -6,11 +6,10 @@
 - متن فارسی اول نرمال می‌شود (حروف عربی → فارسی، ZWNJ/تطویل/
   اعراب حذف، فاصله‌ها یکی) تا دست‌کاری‌های ساده (فاصله‌ی اضافه،
   ZWNJ، حروف عربی) فیلتر را دور نزنند.
-- عبارت‌های ASCII به‌صورت زیررشته‌ای و بدون حساسیت به بزرگی/کوچکی
-  می‌خورند (``sex`` روی ``sexy``/``sexual`` هم می‌خورد).
-- عبارت‌های غیر ASCII (فارسی و...) فقط روی مرز کلمه می‌خورند تا
-  کلمه‌های بی‌گناهِ فارسی که زیررشته‌ی ممنوع دارند پرچم نخورند
-  (مثلاً «کسی» نباید به‌خاطر «کس» بخورد).
+- همه‌ی عبارت‌ها (ASCII و غیر ASCII) فقط روی مرز کلمه و بدون
+  حساسیت به بزرگی/کوچکی می‌خورند تا کلمه‌های بی‌گناهی که زیررشته‌ی
+  ممنوع دارند پرچم نخورند (مثلاً ``war`` نباید روی ``warm`` بخورد و
+  «کسی» نباید به‌خاطر «کس» بخورد).
 - کلید خاموش‌کنِ سراسری prompt_filter_enabled در app_settings است؛
   نبودن ردیف یعنی روشن (رفتار پیش‌فرض).
 """
@@ -47,9 +46,7 @@ def normalize_text(text: str) -> str:
 def _phrase_pattern(phrase: str) -> "re.Pattern[str]":
     norm = normalize_text(phrase)
     escaped = re.escape(norm)
-    if norm.isascii():
-        return re.compile(escaped)
-    # Word-boundary match for non-ASCII (Persian etc.).
+    # Whole-word match for all terms (ASCII and Persian alike).
     return re.compile(r"(?<!\w)" + escaped + r"(?!\w)")
 
 
