@@ -1121,7 +1121,10 @@ _SUGGEST_SYSTEM_PROMPT = (
     "themselves, or a photo of a person, keep identity-preserving "
     "wording (the same person, recognizable face, natural proportions). "
     "The two versions should differ in approach or style, not just "
-    "wording. For each version also write a short Persian (Farsi) "
+    "wording. Never use inappropriate, sexual, nude-related, erotic "
+    "or revealing words or concepts in either language; keep every "
+    "version fully modest and family-friendly. For each version "
+    "also write a short Persian (Farsi) "
     "explanation (maximum 15 words, one short sentence) describing "
     "what the image will look like. Return ONLY "
     "valid JSON in exactly this shape, with no markdown, no code "
@@ -1284,9 +1287,22 @@ def custom_prompt_suggest():
             except Exception:
                 break
             suggestions = _parse_suggestions(text)
+            # فیلتر کلمات غیرمجاز: پیشنهاد دارای کلمه‌ی ممنوع هرگز به
+            # کاربر نمی‌رسد (وگرنه موقع ساخت رد می‌شود)؛ اگر کمتر از
+            # ۲ تا ماند، مدل/ردیف بعدی امتحان می‌شود.
+            from .services.prompt_filter import find_blocked_phrase
+
+            suggestions = [
+                s
+                for s in suggestions
+                if find_blocked_phrase(
+                    db.session, (s.get("fa") or "") + " " + (s.get("en") or "")
+                )
+                is None
+            ]
             if len(suggestions) >= 2:
                 return jsonify({"suggestions": suggestions[:2]})
-            break  # پاسخ ناقص از این ردیف؛ ردیف بعدی
+            break  # پاسخ ناقص/مسدود از این ردیف؛ ردیف بعدی
     return jsonify({"error": "suggest failed"}), 502
 
 
