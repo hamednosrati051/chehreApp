@@ -1243,6 +1243,15 @@ def custom_prompt_suggest():
         m = AppModel.query.get(mid)
         if m and m.is_active and m.provider_type == "cloudflare_text" and m not in selected:
             selected.append(m)
+    # بقیه مدل‌های متنی فعال (پشتیبان ۲/۳ و...) بعد از انتخاب‌های ادمین
+    extra_text = (
+        AppModel.query.filter(
+            AppModel.provider_type == "cloudflare_text",
+            AppModel.is_active.is_(True),
+        )
+        .order_by(AppModel.id)
+        .all()
+    )
     legacy = (
         AppModel.query.filter(
             AppModel.provider_type == "cloudflare_workers_ai",
@@ -1252,7 +1261,7 @@ def custom_prompt_suggest():
         .limit(3)
         .all()
     )
-    rows = selected + [m for m in legacy if m not in selected]
+    rows = selected + [m for m in extra_text + legacy if m not in selected]
     messages = [
         {"role": "system", "content": _SUGGEST_SYSTEM_PROMPT},
         {"role": "user", "content": prompt},
