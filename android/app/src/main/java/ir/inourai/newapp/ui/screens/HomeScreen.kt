@@ -947,8 +947,10 @@ private fun CategoryCircle(
                 .size(circleSize)
                 .clip(CircleShape)
                 .background(
-                    if (selected) Color(0xFFE8EEFF)
-                    else themed(Color(0xFFF1F3F5), Color(0xFF243247)),
+                    // پس‌زمینه روشن در هر دو تم تا خط‌های گرادیانی
+                    // آیکون روی تم تاریک هم خوانا بمانند.
+                    if (selected) Color(0xFFDCE7FF)
+                    else themed(Color(0xFFF1F3F5), Color(0xFFE8EEF7)),
                 ),
             contentAlignment = Alignment.Center,
         ) {
@@ -956,15 +958,15 @@ private fun CategoryCircle(
                 AsyncImage(
                     model = iconUrl,
                     contentDescription = label,
-                    modifier = Modifier.fillMaxSize().clip(CircleShape),
-                    contentScale = ContentScale.Crop,
+                    // آیکون وسط دایره با حاشیه؛ بیرون نمی‌زند.
+                    modifier = Modifier.size(circleSize * 0.62f),
+                    contentScale = ContentScale.Fit,
                 )
             } else {
                 Icon(
                     icon,
                     contentDescription = label,
-                    tint = if (selected) Color(0xFF2E5BFF)
-                    else themed(Color(0xFF334155), Color(0xFFD7DEE8)),
+                    tint = if (selected) Color(0xFF2E5BFF) else Color(0xFF334155),
                     modifier = Modifier.size(circleSize * 0.5f),
                 )
             }
