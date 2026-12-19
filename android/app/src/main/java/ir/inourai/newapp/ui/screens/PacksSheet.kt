@@ -45,13 +45,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import ir.inourai.newapp.billing.Billing
-import ir.inourai.newapp.billing.BillingLaunchException
 import ir.inourai.newapp.billing.StoreConfig
 import ir.inourai.newapp.data.Api
 import ir.inourai.newapp.data.Pack
 import ir.inourai.newapp.data.Session
 import ir.inourai.newapp.data.ZibalPurchaseRequest
 import ir.inourai.newapp.data.billingErrorMessage
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 private val PacksGold = Color(0xFF8A5A00)
@@ -181,6 +181,14 @@ fun PacksSheet(
         }
         scope.launch {
             buyingSku = p.bazaar_sku
+            // v23: مرز فالبک — تا وقتی پرداخت استور موفق نشده، هر
+            // خطایی (راه‌اندازی، اتصال، خطای خود استور مثل «اجازه
+            // ندارید») پیشنهاد «پرداخت با درگاه بانکی» را می‌آورد.
+            // بعد از پرداخت موفق، خطا مال وریفای است و فالبک هرگز
+            // پیشنهاد نمی‌شود (خطر پرداخت دوباره). لغو کاربر هم
+            // استثنا نیست: purchaseProduct برای لغو null برمی‌گرداند
+            // (هر دو فلِیور) و این‌جا با پیام لغو تمام می‌شود.
+            var paymentSucceeded = false
             try {
                 if (Billing.isPoolakey) {
                     // v17 بازار با Poolakey: ردیف pending فقط وقتی ساخته
@@ -203,6 +211,7 @@ fun PacksSheet(
                     // persist درونیِ purchaseProduct شناسه‌ی pending را
                     // ندارد؛ اگر اپ پیش از وریفای بسته شود، وریفایِ
                     // دوباره باید همان ردیف را وصل کند، نه ردیف تازه.
+                    paymentSucceeded = true
                     Billing.persistUnverifiedPurchase(context, purchase, packId = p.id, pendingId = pendingPurchaseId)
                     val gift = Billing.verifyAndConsume(context, purchase, packId = p.id, pendingId = pendingPurchaseId)
                     pendingPurchaseId = null
@@ -218,16 +227,22 @@ fun PacksSheet(
                         onError("خرید لغو شد")
                         return@launch
                     }
+                    paymentSucceeded = true
                     val gift = Billing.verifyAndConsume(context, purchase, packId = p.id, pendingId = null)
                     onPurchased()
                     if (gift > 0) onGift(gift)
                     onDismiss()
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                // v17 فالبک: فقط خطای راه‌اندازی خرید (BillingLaunchException) —
-                // نه لغو کاربر (null برمی‌گردد، نه استثنا) و نه خطای وریفای
-                // بعد از پرداخت — پیشنهاد یک‌باره‌ی درگاه دیگر را می‌آورد.
-                if (e is BillingLaunchException && fallbackEnabled(p) && !fallbackUsed) {
+                // v23 فالبک: هر خطای خرید استور پیش از پرداخت موفق —
+                // نه فقط BillingLaunchException — پیشنهاد یک‌باره‌ی
+                // «پرداخت با درگاه بانکی» را می‌آورد (با همان پرچم
+                // fallbackEnabled و یک‌بار در هر باز شدن شیت). لغو
+                // کاربر به این‌جا نمی‌رسد (null) و خطای وریفای بعد از
+                // پرداخت موفق هم فالبک نمی‌گیرد.
+                if (!paymentSucceeded && fallbackEnabled(p) && !fallbackUsed) {
                     fallbackOffer = p.id to "zibal"
                 }
                 onError(billingErrorMessage(e))
@@ -378,7 +393,7 @@ fun PacksSheet(
                             if (fallbackOffer?.first == p.id && fallbackOffer?.second == "zibal") {
                                 Spacer(modifier = Modifier.height(8.dp))
                                 Text(
-                                    "پرداخت با $storeName نشد؛ با زیبال امتحان کن؟",
+                                    "پرداخت با $storeName نشد؛ با درگاه بانکی امتحان کن؟",
                                     fontSize = 12.sp,
                                 )
                                 Spacer(modifier = Modifier.height(4.dp))
@@ -386,7 +401,7 @@ fun PacksSheet(
                                     onClick = { fallbackUsed = true; fallbackOffer = null; buyZibal(p, fallback = true) },
                                     enabled = buyingSku == null,
                                 ) {
-                                    Text(if (buyingSku == p.bazaar_sku) "در حال انتقال…" else "پرداخت با زیبال")
+                                    Text(if (buyingSku == p.bazaar_sku) "در حال انتقال…" else "پرداخت با درگاه بانکی")
                                 }
                             }
                             if (fallbackOffer?.first == p.id && fallbackOffer?.second == "bazaar") {

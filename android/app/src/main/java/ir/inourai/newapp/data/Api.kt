@@ -38,7 +38,14 @@ data class BazaarLinkResponse(val ok: Boolean)
 data class AppConfig(val min_app_version_code: Int = 0, val min_app_version_code_myket: Int = 0, val custom_prompt_coins: Int = 10)
 data class MeResponse(val mobile_masked: String)
 data class FavoriteRequest(val world_id: Long)
-data class Category(val id: Long, val name: String, val slug: String)
+// v23: icon_url آیکون دسته از ادمین (افزایشی)؛ null/نبودن یعنی آیکون
+// داخلی خود اپ نشان داده می‌شود و پاسخ قدیمی هم پارس می‌شود.
+data class Category(
+    val id: Long,
+    val name: String,
+    val slug: String,
+    val icon_url: String? = null,
+)
 data class World(
     val id: Long,
     val name: String,
@@ -78,6 +85,10 @@ data class GenerationRequest(
 // v20: «عکس سفارشی» — پرامپت کاربر + عکس اختیاری (input_url)؛
  // پاسخ همان GenerationCreated است.
 data class CustomGenerationRequest(val prompt: String, val input_url: String? = null)
+// v23: «بهبود پرامپت» — دو پیشنهاد بهتر برای پرامپت کاربر؛ فقط
+// پیشنهاد است و هرگز خودکار جای پرامپت کاربر نمی‌نشیند.
+data class CustomPromptSuggestRequest(val prompt: String)
+data class CustomPromptSuggestResponse(val suggestions: List<String> = emptyList())
 data class GenerationCreated(val id: Long, val status: String)
 data class GenerationStatus(
     val id: Long,
@@ -283,6 +294,9 @@ data class PublicSettings(
     val slot2_enabled_myket: String? = null,
     val slot2_adivery_app_id: String? = null,
     val slot2_adivery_placement_id: String? = null,
+    // v23: «بهبود پرامپت» در عکس سفارشی — فقط «1» یعنی دکمه نشان
+    // داده شود؛ «0» یا نبودن کلید یعنی دکمه اصلاً نیست.
+    val custom_prompt_improve_enabled: String? = null,
 )
 
 interface ApiService {
@@ -342,6 +356,13 @@ interface ApiService {
     // بلند / کلمه‌ی ممنوعه) سمت سرور است و خطایش در بدنه‌ی «error» می‌آید.
     @POST("generations/custom")
     suspend fun createCustomGeneration(@Body b: CustomGenerationRequest): GenerationCreated
+
+    // v23: «بهبود پرامپت» — دو نسخه‌ی بهتر از پرامپت کاربر؛ رایگان
+    // است (سکه‌ای کم نمی‌شود) و انتخاب با خود کاربر است.
+    @POST("custom-prompt/suggest")
+    suspend fun suggestCustomPrompt(
+        @Body b: CustomPromptSuggestRequest,
+    ): CustomPromptSuggestResponse
 
     // v20: ۱۰ پرامپت سفارشیِ اخیر کاربر، بدون تکرار، جدیدترین اول.
     @GET("generations/custom/prompts")

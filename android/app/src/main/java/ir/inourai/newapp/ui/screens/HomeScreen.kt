@@ -11,6 +11,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -33,7 +34,34 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Animation
+import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Cake
+import androidx.compose.material.icons.rounded.Castle
+import androidx.compose.material.icons.rounded.Category
+import androidx.compose.material.icons.rounded.Celebration
+import androidx.compose.material.icons.rounded.ChildCare
+import androidx.compose.material.icons.rounded.Eco
+import androidx.compose.material.icons.rounded.Flag
+import androidx.compose.material.icons.rounded.Girl
+import androidx.compose.material.icons.rounded.Handyman
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Mosque
+import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.MovieCreation
+import androidx.compose.material.icons.rounded.Museum
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Park
+import androidx.compose.material.icons.rounded.Radio
+import androidx.compose.material.icons.rounded.RocketLaunch
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SportsEsports
+import androidx.compose.material.icons.rounded.SportsSoccer
+import androidx.compose.material.icons.rounded.TravelExplore
+import androidx.compose.material.icons.rounded.Whatshot
+import androidx.compose.material.icons.rounded.Work
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -54,6 +82,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -63,8 +92,10 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.adivery.sdk.Adivery
 import com.adivery.sdk.AdiveryBannerAdView
@@ -120,6 +151,8 @@ fun HomeScreen(onWorld: (Long) -> Unit, onSearch: () -> Unit) {
     var trends by remember { mutableStateOf<List<Trend>?>(null) }
     // null یعنی «پیشنهادی» (دنیاهای featured).
     var selected by remember { mutableStateOf<Long?>(null) }
+    // v23: شبکه‌ی تمام‌صفحه‌ی «همه دسته‌ها» باز است یا نه.
+    var showAllCategories by remember { mutableStateOf(false) }
     val favIds by Favorites.ids
 
     // پاپ‌آپ هدیه‌ی ورود — برای هر ثبت‌نام جدید (بدون محدودیت یک بار در هر گوشی)،
@@ -543,12 +576,51 @@ fun HomeScreen(onWorld: (Long) -> Unit, onSearch: () -> Unit) {
             }
         }
         item {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                item {
-                    HomeChip("پیشنهادی", selected == null) { selected = null }
+            // v23: ردیف دایره‌ای دسته‌ها، یک ردیف بدون اسکرول —
+            // «پیشنهادی» + ۵ دسته‌ی اصلی + «همه دسته‌ها» (۷ دایره)؛
+            // اندازه‌ی دایره از عرض صفحه حساب می‌شود تا روی همه‌ی
+            // گوشی‌ها جا شود. انتخاب همان selected قبلی است و
+            // فیلتر/ترندها/تازه‌ها دقیقاً مثل قبل کار می‌کنند.
+            val mainCats = MAIN_CATEGORY_KEYS.mapNotNull { (name, slugs) ->
+                categories.firstOrNull {
+                    it.name == name || it.slug.lowercase() in slugs
                 }
-                items(categories) { c ->
-                    HomeChip(c.name, selected == c.id) { selected = c.id }
+            }
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val count = mainCats.size + 2
+                val spacing = 8.dp
+                val circle = ((maxWidth - spacing * (count - 1)) / count)
+                    .coerceAtMost(64.dp)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(spacing),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    CategoryCircle(
+                        label = "پیشنهادی",
+                        iconUrl = null,
+                        icon = Icons.Rounded.AutoAwesome,
+                        selected = selected == null,
+                        circleSize = circle,
+                        modifier = Modifier.weight(1f),
+                    ) { selected = null }
+                    mainCats.forEach { c ->
+                        CategoryCircle(
+                            label = c.name,
+                            iconUrl = c.icon_url,
+                            icon = categoryIcon(c),
+                            selected = selected == c.id,
+                            circleSize = circle,
+                            modifier = Modifier.weight(1f),
+                        ) { selected = c.id }
+                    }
+                    CategoryCircle(
+                        label = "همه دسته‌ها",
+                        iconUrl = null,
+                        icon = Icons.Rounded.Apps,
+                        selected = false,
+                        circleSize = circle,
+                        modifier = Modifier.weight(1f),
+                    ) { showAllCategories = true }
                 }
             }
         }
@@ -726,6 +798,198 @@ fun HomeScreen(onWorld: (Long) -> Unit, onSearch: () -> Unit) {
         }
     }
     }
+    // v23: «همه دسته‌ها» — شبکه‌ی تمام‌صفحه‌ی ۴ ستونه‌ی همه‌ی
+    // دسته‌ها با آیکون و برچسب؛ ضربه به یک دسته همان انتخاب قبلی
+    // (selected) را می‌گذارد و به خانه برمی‌گردد. دکمه/ژست برگشت
+    // بدون هیچ تغییری به خانه برمی‌گردد.
+    if (showAllCategories) {
+        Dialog(
+            onDismissRequest = { showAllCategories = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
+        ) {
+            Card(
+                shape = RoundedCornerShape(0.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = themed(Color.White, Color(0xFF0F172A)),
+                ),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        IconButton(onClick = { showAllCategories = false }) {
+                            Icon(
+                                Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = "برگشت",
+                            )
+                        }
+                        Text(
+                            "همه دسته‌ها",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 18.sp,
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(12.dp))
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(4),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        item {
+                            CategoryCircle(
+                                label = "پیشنهادی",
+                                iconUrl = null,
+                                icon = Icons.Rounded.AutoAwesome,
+                                selected = selected == null,
+                                circleSize = 64.dp,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                selected = null
+                                showAllCategories = false
+                            }
+                        }
+                        items(categories) { c ->
+                            CategoryCircle(
+                                label = c.name,
+                                iconUrl = c.icon_url,
+                                icon = categoryIcon(c),
+                                selected = selected == c.id,
+                                circleSize = 64.dp,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                selected = c.id
+                                showAllCategories = false
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** v23: ۵ دسته‌ی اصلی ردیف خانه — تطبیق اول با نام، بعد با slugهای
+ *  محتمل؛ دسته‌ای که در پاسخ سرور نباشد در ردیف نمی‌آید. */
+private val MAIN_CATEGORY_KEYS: List<Pair<String, Set<String>>> = listOf(
+    "مناسبت‌ها" to setOf("monasebat", "monasebatha", "occasions", "events"),
+    "ایرانی" to setOf("irani", "iranian", "iran"),
+    "انیمه" to setOf("anime"),
+    "دخترانه" to setOf("dokhtarane", "girls", "girl", "feminine"),
+    "ورزشی" to setOf("varzeshi", "sport", "sports"),
+)
+
+/** v23: آیکون داخلی هر دسته (وقتی ادمین icon_url نداده باشد) —
+ *  نزدیک‌ترین آیکون متریال برای هر ۲۳ دسته؛ نام ناشناخته → Category. */
+private fun categoryIcon(c: Category): ImageVector = when (c.name) {
+    "ترند روز" -> Icons.Rounded.Whatshot
+    "تولد" -> Icons.Rounded.Cake
+    "فصلی" -> Icons.Rounded.Eco
+    "انیمه" -> Icons.Rounded.Animation
+    "گردشگری" -> Icons.Rounded.TravelExplore
+    "مذهبی" -> Icons.Rounded.Mosque
+    "مناسبت‌ها" -> Icons.Rounded.Celebration
+    "ایرانی" -> Icons.Rounded.Flag
+    "ورزشی" -> Icons.Rounded.SportsSoccer
+    "سینمایی" -> Icons.Rounded.Movie
+    "فانتزی" -> Icons.Rounded.Castle
+    "تاریخی" -> Icons.Rounded.Museum
+    "بازی" -> Icons.Rounded.SportsEsports
+    "دخترانه" -> Icons.Rounded.Girl
+    "کودک" -> Icons.Rounded.ChildCare
+    "مشاغل" -> Icons.Rounded.Work
+    "نوستالژی" -> Icons.Rounded.History
+    "طبیعت" -> Icons.Rounded.Park
+    "دهه ۸۰ میلادی" -> Icons.Rounded.Radio
+    "انیمیشن" -> Icons.Rounded.MovieCreation
+    "هنری" -> Icons.Rounded.Palette
+    "کاربردی" -> Icons.Rounded.Handyman
+    "آینده‌نگر" -> Icons.Rounded.RocketLaunch
+    else -> when {
+        "anime" in c.slug -> Icons.Rounded.Animation
+        "sport" in c.slug -> Icons.Rounded.SportsSoccer
+        "tarikhi" in c.slug || "history" in c.slug -> Icons.Rounded.Museum
+        "game" in c.slug || "bazi" in c.slug -> Icons.Rounded.SportsEsports
+        "movie" in c.slug || "cinema" in c.slug -> Icons.Rounded.Movie
+        "nature" in c.slug || "tabiat" in c.slug -> Icons.Rounded.Park
+        "travel" in c.slug || "gardeshgari" in c.slug -> Icons.Rounded.TravelExplore
+        "birthday" in c.slug || "tavalod" in c.slug -> Icons.Rounded.Cake
+        "kid" in c.slug || "koodak" in c.slug -> Icons.Rounded.ChildCare
+        "job" in c.slug || "mashaghel" in c.slug -> Icons.Rounded.Work
+        "art" in c.slug || "honari" in c.slug -> Icons.Rounded.Palette
+        "future" in c.slug -> Icons.Rounded.RocketLaunch
+        "trend" in c.slug -> Icons.Rounded.Whatshot
+        else -> Icons.Rounded.Category
+    }
+}
+
+/** v23: دایره‌ی یک دسته — آیکون ادمین (icon_url) اگر باشد، وگرنه
+ *  آیکون داخلی؛ برچسب زیر دایره (حداکثر دو خط) و حلقه‌ی آبی برای
+ *  دسته‌ی انتخاب‌شده. */
+@Composable
+private fun CategoryCircle(
+    label: String,
+    iconUrl: String?,
+    icon: ImageVector,
+    selected: Boolean,
+    circleSize: Dp,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = modifier.clickable { onClick() },
+    ) {
+        Box(
+            modifier = Modifier
+                .size(circleSize)
+                .clip(CircleShape)
+                .background(
+                    if (selected) Color(0xFFE8EEFF)
+                    else themed(Color(0xFFF1F3F5), Color(0xFF243247)),
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (!iconUrl.isNullOrBlank()) {
+                AsyncImage(
+                    model = iconUrl,
+                    contentDescription = label,
+                    modifier = Modifier.fillMaxSize().clip(CircleShape),
+                    contentScale = ContentScale.Crop,
+                )
+            } else {
+                Icon(
+                    icon,
+                    contentDescription = label,
+                    tint = if (selected) Color(0xFF2E5BFF)
+                    else themed(Color(0xFF334155), Color(0xFFD7DEE8)),
+                    modifier = Modifier.size(circleSize * 0.5f),
+                )
+            }
+            // حلقه‌ی انتخاب روی آیکون/عکس هم دیده شود.
+            if (selected) {
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .border(2.5.dp, Color(0xFF2E5BFF), CircleShape),
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+            label,
+            fontSize = 11.sp,
+            lineHeight = 13.sp,
+            maxLines = 2,
+            textAlign = TextAlign.Center,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+            color = if (selected) Color(0xFF2E5BFF)
+            else themed(Color(0xFF334155), Color(0xFFD7DEE8)),
+            modifier = Modifier.fillMaxWidth().height(26.dp),
+        )
+    }
 }
 
 /** v19 (6): اسلات ۱ — دو تبلیغ روشن → کاروسل سوایپی دستی (یک تبلیغ
@@ -865,22 +1129,3 @@ private fun AdiveryBannerSlot(appId: String, placementId: String) {
     }
 }
 
-@Composable
-private fun HomeChip(label: String, selected: Boolean, onClick: () -> Unit) {
-    Box(
-        modifier = Modifier
-            .background(
-                if (selected) MaterialTheme.colorScheme.primary else themed(Color(0xFFF1F3F5), Color(0xFF243247)),
-                RoundedCornerShape(28.dp),
-            )
-            .clickable { onClick() }
-            .padding(horizontal = 18.dp, vertical = 10.dp),
-    ) {
-        Text(
-            label,
-            color = if (selected) themed(Color.White, Color(0xFF0B1E3A)) else themed(Color(0xFF334155), Color(0xFFD7DEE8)),
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-            fontSize = 14.sp,
-        )
-    }
-}

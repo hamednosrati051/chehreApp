@@ -28,6 +28,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Image
@@ -39,6 +40,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
@@ -80,6 +82,8 @@ import ir.inourai.newapp.data.Api
 import ir.inourai.newapp.data.Balance
 import ir.inourai.newapp.data.BalanceStore
 import ir.inourai.newapp.data.CustomGenerationRequest
+import ir.inourai.newapp.data.CustomPromptSuggestRequest
+import ir.inourai.newapp.data.GenerationTracker
 import ir.inourai.newapp.data.Session
 import ir.inourai.newapp.data.UserError
 import ir.inourai.newapp.data.friendlyGenerationError
@@ -164,6 +168,13 @@ fun CustomPromptScreen(
     // v21 (1): قیمت زنده‌ی بخش از سرور (app-config)؛ پیش‌فرض همان ۱۰ ثابت
     // قدیمی است تا اگر خواندنش شکست خورد، نمایش و بررسی سکه عوض نشود.
     var promptCoins by remember { mutableStateOf(CUSTOM_PROMPT_COINS) }
+    // v23: «بهبود پرامپت» — دکمه فقط وقتی تنظیم سرور روشن باشد
+    // (custom_prompt_improve_enabled == "1") دیده می‌شود؛ خاموش یا
+    // خوانده‌نشده یعنی اصلاً دکمه‌ای نیست. پیشنهادها هرگز خودکار
+    // جای پرامپت کاربر نمی‌نشینند؛ انتخاب با خود اوست.
+    var improveEnabled by remember { mutableStateOf(false) }
+    var improving by remember { mutableStateOf(false) }
+    var suggestions by remember { mutableStateOf<List<String>?>(null) }
     var jobId by remember { mutableStateOf<Long?>(null) }
     var building by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
@@ -257,7 +268,51 @@ fun CustomPromptScreen(
         }
     }
 
+    // v23: روشن/خاموش بودن «بهبود پرامپت» از تنظیمات عمومی؛ خطا در
+    // خواندن یعنی دکمه نشان داده نمی‌شود (fail-closed برای این دکمه).
+    fun refreshImproveEnabled() {
+        scope.launch {
+            improveEnabled = try {
+                Api.service.publicSettings().custom_prompt_improve_enabled == "1"
+            } catch (_: Exception) {
+                false
+            }
+        }
+    }
+
+    // v23: دو پیشنهاد بهتر برای پرامپت فعلی؛ رایگان است و پرامپت
+    // کاربر تا وقتی خودش روی یک کارت نزند عوض نمی‌شود. خطا یعنی
+    // پیام ملایم و پرامپت دست‌نخورده.
+    fun improvePrompt() {
+        if (improving) return
+        val text = prompt.trim()
+        if (text.isEmpty()) {
+            inlineError = "اول پرامپت رو بنویس."
+            return
+        }
+        improving = true
+        suggestions = null
+        scope.launch {
+            try {
+                val resp = Api.service.suggestCustomPrompt(
+                    CustomPromptSuggestRequest(prompt = text)
+                )
+                val list = resp.suggestions.filter { it.isNotBlank() }.take(2)
+                if (list.isEmpty()) {
+                    showSnack(UserError("پیشنهادی نیومد؛ با همون پرامپت خودت ادامه بده", false))
+                } else {
+                    suggestions = list
+                }
+            } catch (_: Exception) {
+                showSnack(UserError("بهبود پرامپت نشد؛ دوباره تلاش کن", false))
+            } finally {
+                improving = false
+            }
+        }
+    }
+
     LaunchedEffect(Unit) {
+        refreshImproveEnabled()
         if (Session.token != null) {
             refreshBalance()
             refreshPrice()
@@ -276,6 +331,7 @@ fun CustomPromptScreen(
             if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME && Session.token != null) {
                 refreshBalance()
                 refreshPrice()
+                refreshImproveEnabled()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -357,6 +413,8 @@ fun CustomPromptScreen(
                     CustomGenerationRequest(prompt = text, input_url = inputUrl)
                 )
                 jobId = created.id
+                // v23: دکمه‌ی شناور «در حال ساخت عکس...» روی همه‌ی صفحه‌ها.
+                GenerationTracker.start(created.id)
                 GenerationPollService.start(context, created.id)
             } catch (e: Exception) {
                 if (e is HttpException && e.code() == 402) {
@@ -479,6 +537,68 @@ fun CustomPromptScreen(
                         fontSize = 12.sp,
                         color = themed(Color.Gray, Color(0xFFAAB4C4)),
                     )
+                }
+            }
+            // v23: «بهبود پرامپت» — فقط با تنظیم روشن سرور؛ رایگان
+            // است (بدون سکه). دو کارت پیشنهاد می‌آید و فقط با ضربه‌ی
+            // خود کاربر جای پرامپتش می‌نشیند؛ «همین خوبه» یعنی هیچ
+            // تغییری نمی‌کند.
+            if (improveEnabled) {
+                Column {
+                    OutlinedButton(
+                        onClick = { improvePrompt() },
+                        enabled = !improving && !building && !isWorking,
+                        shape = RoundedCornerShape(50),
+                    ) {
+                        if (improving) {
+                            CircularProgressIndicator(
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("در حال بهبود...")
+                        } else {
+                            Icon(
+                                Icons.Rounded.AutoAwesome,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("بهبود پرامپت")
+                        }
+                    }
+                    val sugg = suggestions
+                    if (sugg != null) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text(
+                            "یکی رو انتخاب کن، یا با پرامپت خودت ادامه بده:",
+                            fontSize = 13.sp,
+                            color = themed(Color.Gray, Color(0xFFAAB4C4)),
+                        )
+                        sugg.forEach { s ->
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Card(
+                                shape = RoundedCornerShape(16.dp),
+                                colors = CardDefaults.cardColors(
+                                    containerColor = themed(Color(0xFFE8EEFF), Color(0xFF243247)),
+                                ),
+                                modifier = Modifier.fillMaxWidth().clickable {
+                                    prompt = s.take(CUSTOM_PROMPT_MAX_CHARS)
+                                    inlineError = null
+                                    suggestions = null
+                                },
+                            ) {
+                                Text(
+                                    s,
+                                    fontSize = 14.sp,
+                                    modifier = Modifier.padding(14.dp),
+                                )
+                            }
+                        }
+                        TextButton(onClick = { suggestions = null }) {
+                            Text("همین پرامپت خودم خوبه")
+                        }
+                    }
                 }
             }
             // تاریخچه‌ی پرامپت‌ها — ردیف افقی اسکرول‌شونده؛ بزن می‌رود تو باکس.

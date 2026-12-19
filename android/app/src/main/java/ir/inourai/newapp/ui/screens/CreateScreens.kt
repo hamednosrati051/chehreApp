@@ -78,6 +78,7 @@ import ir.inourai.newapp.data.Api
 import ir.inourai.newapp.data.Balance
 import ir.inourai.newapp.data.BalanceStore
 import ir.inourai.newapp.data.Favorites
+import ir.inourai.newapp.data.GenerationTracker
 import ir.inourai.newapp.data.Session
 import ir.inourai.newapp.data.UserError
 import ir.inourai.newapp.data.networkError
@@ -390,6 +391,8 @@ fun CreateImageScreen(
                 if (hadGiftAtTap) ResultGiftContext.set(created.id)
                 jobId = created.id
                 status = "queued"
+                // v23: دکمه‌ی شناور «در حال ساخت عکس...» روی همه‌ی صفحه‌ها.
+                GenerationTracker.start(created.id)
                 GenerationPollService.start(context, created.id)
             } catch (e: Exception) {
                 if (e is HttpException && e.code() == 402) {

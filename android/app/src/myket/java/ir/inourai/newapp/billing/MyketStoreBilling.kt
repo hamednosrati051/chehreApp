@@ -3,10 +3,12 @@ package ir.inourai.newapp.billing
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.util.Log
 import ir.inourai.newapp.data.Session
 import ir.myket.billingclient.IabHelper
 import ir.myket.billingclient.util.IabResult
 import ir.myket.billingclient.util.Inventory
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
@@ -172,15 +174,34 @@ class MyketStoreBilling(
         }
     }
 
-    /** خریدهای مصرف‌نشده‌ی استور (برای بازیابی خریدهای ناتمام). */
+    /** خریدهای مصرف‌نشده‌ی استور (برای بازیابی خریدهای ناتمام).
+     *  v23: مایکت وقتی کاربر هیچ خرید مصرف‌نشده‌ای ندارد، query
+     *  موجودی را خطا می‌دهد (به‌جای فهرست خالی) و همین هر بار شروع
+     *  اپ بنر «بازیابی خرید ناتمام ناموفق بود» می‌آورد. شکست این
+     *  query در مسیر بازیابی یعنی «چیزی برای بازیابی نیست» —
+     *  فهرست خالی برمی‌گردد و هیچ بنری نمی‌آید. خرید واقعی از این
+     *  مسیر نمی‌گذرد (launchPurchaseFlow) و consume هم query خودش
+     *  را دارد، پس این بلعیدن فقط مال بازیابی است. */
     override suspend fun getOwnedPurchases(context: Context): List<OwnedPurchase> {
-        return queryInventory(context).allPurchases.map {
-            OwnedPurchase(
-                purchaseToken = it.token,
-                sku = it.sku,
-                purchaseData = it.originalJson,
-                signature = it.signature,
+        return try {
+            queryInventory(context).allPurchases.map {
+                OwnedPurchase(
+                    purchaseToken = it.token,
+                    sku = it.sku,
+                    purchaseData = it.originalJson,
+                    signature = it.signature,
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(
+                "ChehreSazBilling",
+                "Myket getOwnedPurchases: inventory query failed, " +
+                    "treating as nothing to recover",
+                e,
             )
+            emptyList()
         }
     }
 

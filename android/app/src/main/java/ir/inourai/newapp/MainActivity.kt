@@ -38,9 +38,12 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.NotificationsOff
@@ -54,6 +57,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -93,6 +97,7 @@ import ir.inourai.newapp.billing.StoreConfig
 import ir.inourai.newapp.data.Api
 import ir.inourai.newapp.data.BazaarLinkRequest
 import ir.inourai.newapp.data.DeviceTokenRequest
+import ir.inourai.newapp.data.GenerationTracker
 import ir.inourai.newapp.data.PublicSettings
 import ir.inourai.newapp.data.Session
 import ir.inourai.newapp.ui.screens.CreateImageScreen
@@ -224,6 +229,8 @@ fun App(initialGenId: Long = -1L) {
     }
     var showSplash by rememberSaveable { mutableStateOf(true) }
     val showNav = route != Dest.LOGIN && route != Dest.RESULT && !showSplash
+    // v23: وضعیت ساخت در جریان برای دکمه‌ی شناور روی همه‌ی صفحه‌ها.
+    val genState by GenerationTracker.state.collectAsState()
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     // فقط نتیجه‌ی درخواست مجوز اعلان؛ ردشدن هیچ کار دیگری نمی‌کند.
@@ -476,7 +483,12 @@ fun App(initialGenId: Long = -1L) {
                                 NavTab(Icons.Rounded.Home, "خانه", route == Dest.HOME) { goToTab(Dest.HOME) }
                                 // v20: تب «عکس سفارشی» جای تب جستجو؛
                                 // جستجو از آیکون بالای خانه باز می‌شود.
-                                NavTab(Icons.Rounded.AutoAwesome, "عکس سفارشی", route == Dest.CUSTOM_PROMPT) { goToTab(Dest.CUSTOM_PROMPT) }
+                                // v23: آیکون لایه‌ای گزینه‌ی A تاییدشده
+                                // (قاب عکس + چوب جادو/جرقه پایین‌راست)؛
+                                // برچسب و رفتار تب دقیقاً مثل قبل است.
+                                NavTab("عکس سفارشی", route == Dest.CUSTOM_PROMPT, { goToTab(Dest.CUSTOM_PROMPT) }) { tint ->
+                                    CustomPromptTabIcon(tint)
+                                }
                                 NavTab(Icons.Rounded.PhotoLibrary, "نگارخانه", route == Dest.GALLERY) { GalleryReset.request(); goToTab(Dest.GALLERY) }
                                 NavTab(Icons.Rounded.Image, "تصاویر من", route == Dest.MY_MEDIA || route == Dest.WORLDS) { MyMediaReset.request(); goToTab(Dest.MY_MEDIA) }
                                 NavTab(Icons.Rounded.Person, "پروفایل", route == Dest.PROFILE) { goToTab(Dest.PROFILE) }
@@ -636,6 +648,75 @@ fun App(initialGenId: Long = -1L) {
                     })
                 }
             }
+            // v23: دکمه‌ی شناور «در حال ساخت عکس...» — بالای نوار
+            // پایین و روی همه‌ی صفحه‌ها (جز ورود/نتیجه/اسپلش که نوار
+            // پایین هم ندارند). فقط خود دکمه لمس می‌گیرد و بقیه‌ی
+            // صفحه آزاد است. در جریان → «تصاویر من»؛ آماده → همان
+            // عکس؛ ناموفق → پیام کوتاه و بستن با ضربه.
+            val gs = genState
+            if (gs != null && showNav) {
+                Card(
+                    shape = RoundedCornerShape(50),
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFF1E293B)),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 8.dp),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 12.dp)
+                        .clickable {
+                            when (gs) {
+                                is GenerationTracker.State.Running -> {
+                                    MyMediaReset.request()
+                                    goToTab(Dest.MY_MEDIA)
+                                }
+                                is GenerationTracker.State.Done -> {
+                                    GenerationTracker.dismiss()
+                                    nav.navigate("result/${gs.genId}")
+                                }
+                                is GenerationTracker.State.Failed ->
+                                    GenerationTracker.dismiss()
+                            }
+                        },
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
+                    ) {
+                        when (gs) {
+                            is GenerationTracker.State.Running ->
+                                CircularProgressIndicator(
+                                    color = Color.White,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            is GenerationTracker.State.Done ->
+                                Icon(
+                                    Icons.Rounded.CheckCircle,
+                                    contentDescription = null,
+                                    tint = Color(0xFF4ADE80),
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            is GenerationTracker.State.Failed ->
+                                Icon(
+                                    Icons.Rounded.ErrorOutline,
+                                    contentDescription = null,
+                                    tint = Color(0xFFF87171),
+                                    modifier = Modifier.size(20.dp),
+                                )
+                        }
+                        Text(
+                            when (gs) {
+                                is GenerationTracker.State.Running -> "در حال ساخت عکس..."
+                                is GenerationTracker.State.Done -> "عکست آماده شد"
+                                is GenerationTracker.State.Failed -> "ساخت عکس ناموفق بود"
+                            },
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp,
+                        )
+                    }
+                }
+            }
             // v16: بنر خطای بازیابی خرید ناتمام — تا وقتی کاربر
             // نبندد می‌ماند؛ بستن فقط برای همین اجراست.
             if (recoveryError != null) {
@@ -790,6 +871,19 @@ fun App(initialGenId: Long = -1L) {
 
 @Composable
 private fun NavTab(icon: ImageVector, label: String, selected: Boolean, onClick: () -> Unit) {
+    NavTab(label, selected, onClick) { tint ->
+        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(24.dp))
+    }
+}
+
+/** v23: همان تب، با آیکون سفارشی (لایه‌ای) به‌جای یک ImageVector. */
+@Composable
+private fun NavTab(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    icon: @Composable (Color) -> Unit,
+) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier.clickable { onClick() },
@@ -801,13 +895,35 @@ private fun NavTab(icon: ImageVector, label: String, selected: Boolean, onClick:
                 .padding(horizontal = 16.dp, vertical = 6.dp),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(icon, contentDescription = null, tint = if (selected) Color(0xFF2E5BFF) else themed(Color.Gray, Color(0xFFAAB4C4)), modifier = Modifier.size(24.dp))
+            icon(if (selected) Color(0xFF2E5BFF) else themed(Color.Gray, Color(0xFFAAB4C4)))
         }
         Text(
             label,
             fontSize = 12.sp,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
             color = if (selected) Color(0xFF2E5BFF) else themed(Color.Gray, Color(0xFFAAB4C4)),
+        )
+    }
+}
+
+/** v23: آیکون تب «عکس سفارشی» — گزینه‌ی A تاییدشده: قاب عکس
+ *  (کوه و خورشید) با نشان جرقه‌ی جادویی در گوشه‌ی پایینِ سمت پایان
+ *  (در چیدمان راست‌به‌چپ، پایین‌چپ دیده می‌شود؛ مثل پیش‌نمایش که
+ *  چوب جادو گوشه‌ی پایین قاب است). اندازه‌ی کلی همان ۲۴ تب‌های دیگر. */
+@Composable
+private fun CustomPromptTabIcon(tint: Color) {
+    Box(modifier = Modifier.size(24.dp)) {
+        Icon(
+            Icons.Rounded.Image,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(21.dp).align(Alignment.TopStart),
+        )
+        Icon(
+            Icons.Rounded.AutoAwesome,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(14.dp).align(Alignment.BottomEnd),
         )
     }
 }

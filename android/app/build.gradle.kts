@@ -15,8 +15,9 @@ android {
         targetSdk = 34
         // v20: Myket flavor migrates to the Myket Billing Client SDK 2.3
         // (was hand-written AIDL — same failure as Bazaar pre-v17).
-        versionCode = 22
-        versionName = "2.0"
+        // v23: هر دو فلِیور بازار و مایکت با یک versionCode/versionName.
+        versionCode = 23
+        versionName = "2.1"
     }
 
     // دو خروجی از یک کد (v15 برای مایکت): بازار و مایکت — همان versionCode/versionName.
