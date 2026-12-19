@@ -224,6 +224,18 @@ data class GalleryItem(
     val world_id: Long? = null,
 )
 // v18 (2): تیکت‌ها — قرارداد WORKLIST.md؛ وضعیت‌ها "open"/"closed".
+data class MyReport(
+    val id: Long,
+    val generation_id: Long = 0,
+    val image_url: String? = null,
+    val reason: String? = null,
+    val status: String? = null,
+    val admin_reply: String? = null,
+    val replied_at: String? = null,
+    val unread: Boolean = false,
+    val created_at: String? = null,
+)
+data class MyReportsResponse(val items: List<MyReport> = emptyList(), val unread: Int = 0)
 data class TicketCreateRequest(val subject: String, val message: String)
 data class TicketCreated(val id: Long, val status: String? = null)
 data class TicketSummary(
@@ -433,6 +445,12 @@ interface ApiService {
     // v18 (2): تیکت‌ها.
     @POST("tickets")
     suspend fun createTicket(@Body b: TicketCreateRequest): TicketCreated
+
+    @GET("my/reports")
+    suspend fun myReports(): MyReportsResponse
+
+    @POST("my/reports/read")
+    suspend fun myReportsRead(): retrofit2.Response<Unit>
 
     @GET("tickets")
     suspend fun tickets(): List<TicketSummary>

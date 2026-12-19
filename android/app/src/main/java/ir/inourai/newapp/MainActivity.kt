@@ -224,8 +224,13 @@ fun App(initialGenId: Long = -1L) {
     // اجرا می‌شود (LaunchedEffect(route))، پس ماندن روی پروفایل
     // فراخوانیِ اضافه ندارد. مکانیزمِ اصلی عدد سکه این نیست؛
     // BalanceStore همان لحظه‌ی موفقیت وریفای نوشته می‌شود.
+    var unreadReplies by remember { mutableStateOf(0) }
     LaunchedEffect(route) {
         if (route == Dest.PROFILE) ProfileRefresh.request()
+        // v23: نشان قرمز تب پروفایل برای پاسخ خوانده‌نشده گزارش
+        if (Session.token != null) {
+            unreadReplies = try { Api.service.myReports().unread } catch (_: Exception) { unreadReplies }
+        }
     }
     var showSplash by rememberSaveable { mutableStateOf(true) }
     val showNav = route != Dest.LOGIN && route != Dest.RESULT && !showSplash
@@ -491,7 +496,17 @@ fun App(initialGenId: Long = -1L) {
                                 }
                                 NavTab(Icons.Rounded.PhotoLibrary, "نگارخانه", route == Dest.GALLERY) { GalleryReset.request(); goToTab(Dest.GALLERY) }
                                 NavTab(Icons.Rounded.Image, "تصاویر من", route == Dest.MY_MEDIA || route == Dest.WORLDS) { MyMediaReset.request(); goToTab(Dest.MY_MEDIA) }
-                                NavTab(Icons.Rounded.Person, "پروفایل", route == Dest.PROFILE) { goToTab(Dest.PROFILE) }
+                                NavTab("پروفایل", route == Dest.PROFILE, { goToTab(Dest.PROFILE) }) { tint ->
+                                    Box {
+                                        Icon(Icons.Rounded.Person, contentDescription = null, tint = tint, modifier = Modifier.size(24.dp))
+                                        if (unreadReplies > 0) {
+                                            Box(
+                                                modifier = Modifier.size(10.dp).align(Alignment.TopEnd)
+                                                    .clip(CircleShape).background(Color.Red),
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

@@ -1947,6 +1947,54 @@ def report_generation():
     return jsonify({"id": row.id, "status": row.status}), 201
 
 
+@gallery_bp.get("/my/reports")
+@require_auth
+def my_reports():
+    """گزارش‌های خود کاربر + پاسخ ادمین (v23، افزایشی)."""
+    rows = (
+        AppImageReport.query.filter_by(user_id=g.user.id)
+        .order_by(AppImageReport.id.desc())
+        .limit(100)
+        .all()
+    )
+    gen_ids = {x.generation_id for x in rows}
+    gens = {
+        x.id: x
+        for x in AppGeneration.query.filter(
+            AppGeneration.id.in_(gen_ids)
+        ).all()
+    } if gen_ids else {}
+    items = [
+        {
+            "id": x.id,
+            "generation_id": x.generation_id,
+            "image_url": gens[x.generation_id].output_url if x.generation_id in gens else None,
+            "reason": x.reason,
+            "status": x.status,
+            "admin_reply": x.admin_reply,
+            "replied_at": x.replied_at.isoformat() if x.replied_at else None,
+            "unread": bool(x.admin_reply and not x.reply_read_at),
+            "created_at": x.created_at.isoformat() if x.created_at else None,
+        }
+        for x in rows
+    ]
+    return jsonify({"items": items, "unread": sum(1 for i in items if i["unread"])})
+
+
+@gallery_bp.post("/my/reports/read")
+@require_auth
+def my_reports_read():
+    """خوانده‌شدن پاسخ‌های ادمین توسط کاربر (v23)."""
+    now = datetime.datetime.utcnow()
+    AppImageReport.query.filter(
+        AppImageReport.user_id == g.user.id,
+        AppImageReport.admin_reply.isnot(None),
+        AppImageReport.reply_read_at.is_(None),
+    ).update({"reply_read_at": now}, synchronize_session=False)
+    db.session.commit()
+    return jsonify({"ok": True})
+
+
 # ---------------- purchases: zibal (نسخه‌ی ۱۷) ----------------
 
 
@@ -4929,6 +4977,8 @@ def admin_list_reports():
                     "user_id": r.user_id,
                     "reason": r.reason,
                     "status": r.status,
+                    "admin_reply": r.admin_reply,
+                    "replied_at": r.replied_at.isoformat() if r.replied_at else None,
                     "created_at": (
                         r.created_at.isoformat() if r.created_at else None
                     ),
@@ -4947,6 +4997,17 @@ def admin_update_report(report_id):
     if not row:
         return jsonify({"error": "report not found"}), 404
     body = request.json or {}
+    if "reply" in body:
+        reply = str(body.get("reply") or "").strip()
+        if not reply:
+            return jsonify({"error": "reply required"}), 400
+        row.admin_reply = reply[:2000]
+        row.replied_at = datetime.datetime.utcnow()
+        row.reply_read_at = None
+        if row.status == "pending":
+            row.status = "reviewed"
+        db.session.commit()
+        return jsonify({"id": row.id, "status": row.status, "admin_reply": row.admin_reply})
     status = body.get("status")
     if status not in ("reviewed", "dismissed"):
         return jsonify(

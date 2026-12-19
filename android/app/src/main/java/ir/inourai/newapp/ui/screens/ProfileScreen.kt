@@ -83,6 +83,7 @@ import ir.inourai.newapp.billing.StoreConfig
 import ir.inourai.newapp.data.Api
 import ir.inourai.newapp.data.Balance
 import ir.inourai.newapp.data.BalanceStore
+import ir.inourai.newapp.data.MyReport
 import ir.inourai.newapp.data.PaymentItem
 import ir.inourai.newapp.data.PublicSettings
 import ir.inourai.newapp.data.Session
@@ -108,6 +109,8 @@ fun ProfileScreen(
     var showPacks by remember { mutableStateOf(false) }
     var showAccount by remember { mutableStateOf(false) }
     var showPayments by remember { mutableStateOf(false) }
+    var myReports by remember { mutableStateOf<List<MyReport>>(emptyList()) }
+    var showReports by remember { mutableStateOf(false) }
     var maskedMobile by remember { mutableStateOf<String?>(null) }
     var pubSettings by remember { mutableStateOf(PublicSettings()) }
     var dialog by remember { mutableStateOf<String?>(null) }
@@ -129,6 +132,7 @@ fun ProfileScreen(
             } catch (_: Exception) {
                 emptyList()
             }
+            myReports = try { Api.service.myReports().items } catch (_: Exception) { emptyList() }
         }
     }
 
@@ -330,6 +334,31 @@ fun ProfileScreen(
             }
         }
 
+            // v23: گزارش‌های من + پاسخ ادمین.
+            if (loggedIn) {
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = themed(Color.White, Color(0xFF1E293B))),
+                        shape = RoundedCornerShape(28.dp),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
+                    ) {
+                        LinkRow(
+                            icon = Icons.Rounded.BugReport,
+                            title = "گزارش‌های من",
+                            subtitle = if (myReports.any { it.unread }) "پاسخ جدید داری" else "گزارش عکس و پاسخ پشتیبانی",
+                            iconBg = Color(0xFFFFE8E8), iconTint = Color(0xFFC62828),
+                            onClick = {
+                                showReports = true
+                                scope.launch {
+                                    myReports = try { Api.service.myReports().items } catch (_: Exception) { myReports }
+                                    try { Api.service.myReportsRead() } catch (_: Exception) {}
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+
         // v18 (8): تم تاریک دستی — سوییچ همین‌جا ذخیره می‌شود
         // (Session.darkTheme، کلید "dark_theme"؛ پیش‌فرض روشن) و کل
         // اپ بی‌درنگ بازترکیب می‌شود.
@@ -493,6 +522,51 @@ fun ProfileScreen(
             onError = { notice = it },
             onLogin = onLogin,
             onGift = { g -> if (g > 0) notice = "$g سکه هدیه به حسابت اضافه شد" },
+        )
+    }
+
+    if (showReports) {
+        AlertDialog(
+            onDismissRequest = { showReports = false },
+            title = { Text("گزارش‌های من") },
+            text = {
+                if (myReports.isEmpty()) {
+                    Text("گزارشی ثبت نکردی.")
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        items(myReports) { rep ->
+                            Card(
+                                shape = RoundedCornerShape(14.dp),
+                                colors = CardDefaults.cardColors(
+                                    containerColor = themed(Color(0xFFF7F8FC), Color(0xFF243247)),
+                                ),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(modifier = Modifier.padding(12.dp)) {
+                                    Text(
+                                        rep.reason?.takeIf { it.isNotBlank() } ?: "گزارش عکس",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.sp,
+                                    )
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    if (!rep.admin_reply.isNullOrBlank()) {
+                                        Text("پاسخ پشتیبانی:", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = RoyalBlue)
+                                        Text(rep.admin_reply, fontSize = 13.sp)
+                                    } else {
+                                        Text("در انتظار بررسی", fontSize = 12.sp, color = themed(Color.Gray, Color(0xFFAAB4C4)))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = { showReports = false }) { Text("بستن") }
+            },
         )
     }
 

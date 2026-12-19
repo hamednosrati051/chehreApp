@@ -55,6 +55,9 @@ class AppImageReport(db.Model):
     user_id = db.Column(db.BigInteger, nullable=False)
     reason = db.Column(db.String(500))
     status = db.Column(db.String(16), default="pending", nullable=False)
+    admin_reply = db.Column(db.Text, nullable=True)
+    replied_at = db.Column(db.DateTime, nullable=True)
+    reply_read_at = db.Column(db.DateTime, nullable=True)
     created_at = db.Column(db.DateTime, server_default=db.func.now(), nullable=False)
 
     __table_args__ = (
