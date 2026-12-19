@@ -1262,8 +1262,7 @@ def custom_prompt_suggest():
         .all()
     )
     rows = selected + [m for m in extra_text + legacy if m not in selected]
-    # کلمات غیرمجاز به مدل داده می‌شود تا از اول استفاده نکند
-    # (چک بعد از پاسخ هم به‌عنوان ایمنی می‌ماند).
+    # کلمات غیرمجاز به مدل داده می‌شود تا از اول استفاده نکند.
     blocked_words = [
         row.phrase
         for row in AppPromptBlocklist.query.filter_by(is_active=True).all()
@@ -1310,22 +1309,9 @@ def custom_prompt_suggest():
             except Exception:
                 break
             suggestions = _parse_suggestions(text)
-            # فیلتر کلمات غیرمجاز: پیشنهاد دارای کلمه‌ی ممنوع هرگز به
-            # کاربر نمی‌رسد (وگرنه موقع ساخت رد می‌شود)؛ اگر کمتر از
-            # ۲ تا ماند، مدل/ردیف بعدی امتحان می‌شود.
-            from .services.prompt_filter import find_blocked_phrase
-
-            suggestions = [
-                s
-                for s in suggestions
-                if find_blocked_phrase(
-                    db.session, (s.get("fa") or "") + " " + (s.get("en") or "")
-                )
-                is None
-            ]
             if len(suggestions) >= 2:
                 return jsonify({"suggestions": suggestions[:2]})
-            break  # پاسخ ناقص/مسدود از این ردیف؛ ردیف بعدی
+            break  # پاسخ ناقص از این ردیف؛ ردیف بعدی
     return jsonify({"error": "suggest failed"}), 502
 
 
