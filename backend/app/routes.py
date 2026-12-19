@@ -1122,8 +1122,8 @@ _SUGGEST_SYSTEM_PROMPT = (
     "wording (the same person, recognizable face, natural proportions). "
     "The two versions should differ in approach or style, not just "
     "wording. For each version also write a short Persian (Farsi) "
-    "explanation (one sentence) describing what the image will look "
-    "like, so a Persian-speaking user understands it. Return ONLY "
+    "explanation (maximum 15 words, one short sentence) describing "
+    "what the image will look like. Return ONLY "
     "valid JSON in exactly this shape, with no markdown, no code "
     'fences and no extra text: '
     '{"suggestions": [{"fa": "...", "en": "..."}, '
