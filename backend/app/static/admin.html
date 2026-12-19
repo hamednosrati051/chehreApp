@@ -225,6 +225,8 @@
     <form class="grid" onsubmit="saveModelRoles(event)">
       <label>مدل اصلی (پولی‌ها): <select id="m-main"></select></label>
       <label>مدل پولی دوم (اگر مدل اصلی خطا داد): <select id="m-main2"></select></label>
+      <label>مدل اصلی بهبود پرامپت: <select id="m-improve-model"><option value="">— پیش‌فرض —</option></select></label>
+      <label>مدل پشتیبان بهبود پرامپت: <select id="m-improve-backup"><option value="">— ندارد —</option></select></label>
       <div class="full">
         <p style="margin:0 0 8px">مدل‌های هدیه — به ترتیب (اگر یکی خطا داد، بعدی امتحان می‌شود):</p>
         <div id="gift-chain"></div>
@@ -384,8 +386,6 @@
     </form>
     <form class="grid" onsubmit="saveImproveToggle(event)">
       <label><input type="checkbox" id="s-improve" checked> بهبود پرامپت فعال (دکمه‌ی «بهبود پرامپت» در عکس سفارشی؛ خاموش = دکمه در اپ دیده نمی‌شود)</label>
-      <label>مدل اصلی بهبود پرامپت <select id="s-improve-model"><option value="">— پیش‌فرض —</option></select></label>
-      <label>مدل پشتیبان بهبود پرامپت <select id="s-improve-backup"><option value="">— ندارد —</option></select></label>
       <button>ذخیره بهبود پرامپت</button>
     </form>
     <form class="grid" onsubmit="saveSmsToggle(event)">
@@ -862,10 +862,15 @@ async function loadModels(){ models = await api('/admin/models');
 async function loadModelRoles(){ const opts = models.filter(m => m.kind === 'image' && m.capability === 'edit_image' && m.is_active).map(m => `<option value="${m.id}">${m.id} — ${esc(m.name)} (${esc(m.provider_model_name || '')})</option>`).join('');
   $('m-main').innerHTML = '<option value="">— پیش‌فرض —</option>' + opts;
   $('m-main2').innerHTML = '<option value="">— ندارد —</option>' + opts;
+  const topts = models.filter(m => m.provider_type === 'cloudflare_text' && m.is_active).map(m => `<option value="${m.id}">${m.id} — ${esc(m.name)} (${esc(m.provider_model_name || '')})</option>`).join('');
+  $('m-improve-model').innerHTML = '<option value="">— پیش‌فرض —</option>' + topts;
+  $('m-improve-backup').innerHTML = '<option value="">— ندارد —</option>' + topts;
   giftChain = [];
   try { const ss = await api('/admin/settings'); const gm = {}; ss.forEach(s => gm[s.key] = s.value);
     if (gm.main_image_model_id) $('m-main').value = gm.main_image_model_id;
     if (gm.main_image_model_id_2) $('m-main2').value = gm.main_image_model_id_2;
+    if (gm.prompt_improve_model_id) $('m-improve-model').value = gm.prompt_improve_model_id;
+    if (gm.prompt_improve_backup_model_id) $('m-improve-backup').value = gm.prompt_improve_backup_model_id;
     GIFT_KEYS.forEach(k => { if (gm[k]) { const id = +gm[k]; if (!giftChain.includes(id)) giftChain.push(id); } });
   } catch(_){}
   renderGiftChain(); }
@@ -885,10 +890,12 @@ function giftMove(i, d){ const j = i + d; if (j < 0 || j >= giftChain.length) re
 async function saveModelRoles(e){ e.preventDefault(); try {
   await api('/admin/settings', 'PATCH', {key: 'main_image_model_id', value: $('m-main').value});
   await api('/admin/settings', 'PATCH', {key: 'main_image_model_id_2', value: $('m-main2').value});
+  await api('/admin/settings', 'PATCH', {key: 'prompt_improve_model_id', value: $('m-improve-model').value});
+  await api('/admin/settings', 'PATCH', {key: 'prompt_improve_backup_model_id', value: $('m-improve-backup').value});
   for (let i = 0; i < 5; i++) {
     await api('/admin/settings', 'PATCH', {key: GIFT_KEYS[i], value: giftChain[i] != null ? String(giftChain[i]) : ''});
   }
-  setMsg('مدل اصلی، مدل پولی دوم و مدل‌های هدیه ذخیره شد.', true); loadModels();
+  setMsg('مدل اصلی، مدل پولی دوم، مدل‌های هدیه و مدل‌های بهبود پرامپت ذخیره شد.', true); loadModels();
 } catch(err){ setMsg(err.message); } }
 async function delModel(id){ if(!confirm('مدل ' + id + ' حذف شود؟')) return; try { await api('/admin/models/' + id, 'DELETE'); setMsg('مدل حذف شد.', true); loadModels(); } catch(err){ setMsg(err.message); } }
 function editModel(m){ editingModel = m.id; $('m-name').value = m.name; $('m-slug').value = m.slug || ''; $('m-provider').value = m.provider; $('m-ptype').value = m.provider_type || 'openai_compat'; $('m-pname').value = m.provider_model_name || ''; $('m-cap').value = m.capability; $('m-pricing').value = m.pricing_type || 'image_count'; $('m-tok').value = m.tokenizer_encoding || ''; $('m-desc').value = m.description || ''; $('m-cap1').value = m.default_max_output_tokens ?? ''; $('m-cap2').value = m.max_prompt_chars ?? ''; $('m-cap3').value = m.max_history_messages ?? ''; $('m-cap4').value = m.max_history_tokens ?? ''; $('m-base').value = m.base_url || ''; $('m-key').value = ''; $('m-act').checked = m.is_active; window.scrollTo(0, 0); }
@@ -1048,13 +1055,6 @@ async function loadSettings(){ loadPublicSettings(); const ss = await api('/admi
   const gm = {}; ss.forEach(s => gm[s.key] = s.value);
   $('s-gift').checked = gm.entry_gift_enabled !== '0' && (gm.entry_gift_enabled || '').toLowerCase() !== 'false';
   $('s-improve').checked = gm.custom_prompt_improve_enabled !== '0';
-  try { const ms = models.length ? models : await api('/admin/models');
-    const topts = ms.filter(m => m.provider_type === 'cloudflare_text' && m.is_active).map(m => `<option value="${m.id}">${m.id} — ${esc(m.name)} (${esc(m.provider_model_name || '')})</option>`).join('');
-    $('s-improve-model').innerHTML = '<option value="">— پیش‌فرض —</option>' + topts;
-    $('s-improve-backup').innerHTML = '<option value="">— ندارد —</option>' + topts;
-    if (gm.prompt_improve_model_id) $('s-improve-model').value = gm.prompt_improve_model_id;
-    if (gm.prompt_improve_backup_model_id) $('s-improve-backup').value = gm.prompt_improve_backup_model_id;
-  } catch(_){}
   $('s-sms').checked = gm.sms_login_disabled === '1';
   $('s-myket-bazaar').checked = gm.myket_bazaar_login_disabled !== '0';
   $('s-myket-sms').checked = gm.myket_sms_login_disabled === '1';
@@ -1063,7 +1063,7 @@ async function loadSettings(){ loadPublicSettings(); const ss = await api('/admi
   $('s-list').innerHTML = ss.length ? `<table><tr><th>کلید</th><th>مقدار</th></tr>` + ss.map(s => `<tr><td>${esc(s.key)}</td><td>${esc(s.value)}</td></tr>`).join('') + '</table>' : '<p class="muted">تنظیمی نیست.</p>'; }
 async function saveSetting(e){ e.preventDefault(); try { await api('/admin/settings', 'PATCH', {key: $('s-key').value.trim(), value: $('s-val').value.trim()}); setMsg('تنظیم ذخیره شد.', true); loadSettings(); } catch(err){ setMsg(err.message); } }
 async function saveGiftToggle(e){ e.preventDefault(); try { await api('/admin/settings', 'PATCH', {key: 'entry_gift_enabled', value: $('s-gift').checked ? '1' : '0'}); setMsg('تنظیم هدیه‌ی ورود ذخیره شد.', true); loadSettings(); } catch(err){ setMsg(err.message); } }
-async function saveImproveToggle(e){ e.preventDefault(); try { await api('/admin/settings', 'PATCH', {key: 'custom_prompt_improve_enabled', value: $('s-improve').checked ? '1' : '0'}); await api('/admin/settings', 'PATCH', {key: 'prompt_improve_model_id', value: $('s-improve-model').value}); await api('/admin/settings', 'PATCH', {key: 'prompt_improve_backup_model_id', value: $('s-improve-backup').value}); setMsg('تنظیم بهبود پرامپت ذخیره شد.', true); loadSettings(); } catch(err){ setMsg(err.message); } }
+async function saveImproveToggle(e){ e.preventDefault(); try { await api('/admin/settings', 'PATCH', {key: 'custom_prompt_improve_enabled', value: $('s-improve').checked ? '1' : '0'}); setMsg('تنظیم بهبود پرامپت ذخیره شد.', true); loadSettings(); } catch(err){ setMsg(err.message); } }
 async function saveSmsToggle(e){ e.preventDefault(); try { await api('/admin/settings', 'PATCH', {key: 'sms_login_disabled', value: $('s-sms').checked ? '1' : '0'}); setMsg('تنظیم ورود با پیامک (بازار) ذخیره شد.', true); loadSettings(); } catch(err){ setMsg(err.message); } }
 async function saveMyketBazaarToggle(e){ e.preventDefault(); try { await api('/admin/settings', 'PATCH', {key: 'myket_bazaar_login_disabled', value: $('s-myket-bazaar').checked ? '1' : '0'}); setMsg('تنظیم ورود با بازار (مایکت) ذخیره شد.', true); loadSettings(); } catch(err){ setMsg(err.message); } }
 async function saveMyketSmsToggle(e){ e.preventDefault(); try { await api('/admin/settings', 'PATCH', {key: 'myket_sms_login_disabled', value: $('s-myket-sms').checked ? '1' : '0'}); setMsg('تنظیم ورود با پیامک (مایکت) ذخیره شد.', true); loadSettings(); } catch(err){ setMsg(err.message); } }
