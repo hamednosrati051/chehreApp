@@ -1262,8 +1262,22 @@ def custom_prompt_suggest():
         .all()
     )
     rows = selected + [m for m in extra_text + legacy if m not in selected]
+    # کلمات غیرمجاز به مدل داده می‌شود تا از اول استفاده نکند
+    # (چک بعد از پاسخ هم به‌عنوان ایمنی می‌ماند).
+    blocked_words = [
+        row.phrase
+        for row in AppPromptBlocklist.query.filter_by(is_active=True).all()
+        if row.phrase and row.phrase.strip()
+    ]
+    system_prompt = _SUGGEST_SYSTEM_PROMPT
+    if blocked_words:
+        system_prompt += (
+            " NEVER use any of these banned words or close variants "
+            "of them in either the Persian explanation or the English "
+            "prompt: " + ", ".join(blocked_words) + "."
+        )
     messages = [
-        {"role": "system", "content": _SUGGEST_SYSTEM_PROMPT},
+        {"role": "system", "content": system_prompt},
         {"role": "user", "content": prompt},
     ]
     for row in rows:
