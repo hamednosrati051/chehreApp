@@ -8,6 +8,7 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -32,6 +33,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -84,6 +86,7 @@ import ir.inourai.newapp.data.BalanceStore
 import ir.inourai.newapp.data.CustomGenerationRequest
 import ir.inourai.newapp.data.CustomPromptSuggestRequest
 import ir.inourai.newapp.data.GenerationTracker
+import ir.inourai.newapp.data.PromptSuggestion
 import ir.inourai.newapp.data.Session
 import ir.inourai.newapp.data.UserError
 import ir.inourai.newapp.data.friendlyGenerationError
@@ -174,7 +177,8 @@ fun CustomPromptScreen(
     // جای پرامپت کاربر نمی‌نشینند؛ انتخاب با خود اوست.
     var improveEnabled by remember { mutableStateOf(false) }
     var improving by remember { mutableStateOf(false) }
-    var suggestions by remember { mutableStateOf<List<String>?>(null) }
+    var suggestions by remember { mutableStateOf<List<PromptSuggestion>?>(null) }
+    var selectedSuggestion by remember { mutableStateOf(0) }
     var jobId by remember { mutableStateOf<Long?>(null) }
     var building by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
@@ -297,10 +301,11 @@ fun CustomPromptScreen(
                 val resp = Api.service.suggestCustomPrompt(
                     CustomPromptSuggestRequest(prompt = text)
                 )
-                val list = resp.suggestions.filter { it.isNotBlank() }.take(2)
+                val list = resp.suggestions.filter { it.en.isNotBlank() }.take(2)
                 if (list.isEmpty()) {
                     showSnack(UserError("پیشنهادی نیومد؛ با همون پرامپت خودت ادامه بده", false))
                 } else {
+                    selectedSuggestion = 0
                     suggestions = list
                 }
             } catch (_: Exception) {
@@ -569,35 +574,91 @@ fun CustomPromptScreen(
                     }
                     val sugg = suggestions
                     if (sugg != null) {
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Text(
-                            "یکی رو انتخاب کن، یا با پرامپت خودت ادامه بده:",
-                            fontSize = 13.sp,
-                            color = themed(Color.Gray, Color(0xFFAAB4C4)),
-                        )
-                        sugg.forEach { s ->
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Card(
-                                shape = RoundedCornerShape(16.dp),
-                                colors = CardDefaults.cardColors(
-                                    containerColor = themed(Color(0xFFE8EEFF), Color(0xFF243247)),
-                                ),
-                                modifier = Modifier.fillMaxWidth().clickable {
-                                    prompt = s.take(CUSTOM_PROMPT_MAX_CHARS)
-                                    inlineError = null
+                        AlertDialog(
+                            onDismissRequest = { suggestions = null },
+                            title = { Text("بهبود پرامپت") },
+                            text = {
+                                Column(
+                                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Text(
+                                        "یکی رو انتخاب کن",
+                                        fontSize = 12.sp,
+                                        color = themed(Color.Gray, Color(0xFFAAB4C4)),
+                                    )
+                                    // گزینه اول: پرامپت خود کاربر، هم‌شکل بقیه
+                                    Card(
+                                        shape = RoundedCornerShape(14.dp),
+                                        colors = CardDefaults.cardColors(
+                                            containerColor = themed(Color.White, Color(0xFF243247)),
+                                        ),
+                                        modifier = Modifier.fillMaxWidth()
+                                            .border(
+                                                if (selectedSuggestion == 0) 2.dp else 1.dp,
+                                                if (selectedSuggestion == 0) Color(0xFFF59E0B)
+                                                else themed(Color(0xFFD9DEE7), Color(0xFF3A4A63)),
+                                                RoundedCornerShape(14.dp),
+                                            )
+                                            .clickable { selectedSuggestion = 0 },
+                                    ) {
+                                        Column(modifier = Modifier.padding(12.dp)) {
+                                            Text("✍️ پرامپت خودم", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                            Spacer(modifier = Modifier.height(6.dp))
+                                            Text(prompt, fontSize = 12.sp)
+                                        }
+                                    }
+                                    sugg.forEachIndexed { idx, sg ->
+                                        val sel = selectedSuggestion == idx + 1
+                                        Card(
+                                            shape = RoundedCornerShape(14.dp),
+                                            colors = CardDefaults.cardColors(
+                                                containerColor = themed(Color.White, Color(0xFF243247)),
+                                            ),
+                                            modifier = Modifier.fillMaxWidth()
+                                                .border(
+                                                    if (sel) 2.dp else 1.dp,
+                                                    if (sel) Color(0xFFF59E0B)
+                                                    else themed(Color(0xFFD9DEE7), Color(0xFF3A4A63)),
+                                                    RoundedCornerShape(14.dp),
+                                                )
+                                                .clickable { selectedSuggestion = idx + 1 },
+                                        ) {
+                                            Column(modifier = Modifier.padding(12.dp)) {
+                                                Text(
+                                                    "💡 پیشنهاد ${toPersianDigits(idx + 1)}",
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 13.sp,
+                                                )
+                                                if (sg.fa.isNotBlank()) {
+                                                    Spacer(modifier = Modifier.height(6.dp))
+                                                    Text(sg.fa, fontSize = 12.sp)
+                                                }
+                                                Spacer(modifier = Modifier.height(6.dp))
+                                                Text(
+                                                    sg.en,
+                                                    fontSize = 11.sp,
+                                                    color = themed(Color.Gray, Color(0xFFAAB4C4)),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            },
+                            confirmButton = {
+                                Button(onClick = {
+                                    if (selectedSuggestion > 0) {
+                                        prompt = sugg[selectedSuggestion - 1].en
+                                            .take(CUSTOM_PROMPT_MAX_CHARS)
+                                        inlineError = null
+                                    }
                                     suggestions = null
-                                },
-                            ) {
-                                Text(
-                                    s,
-                                    fontSize = 14.sp,
-                                    modifier = Modifier.padding(14.dp),
-                                )
-                            }
-                        }
-                        TextButton(onClick = { suggestions = null }) {
-                            Text("همین پرامپت خودم خوبه")
-                        }
+                                }) { Text("انتخاب") }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { suggestions = null }) { Text("بستن") }
+                            },
+                        )
                     }
                 }
             }

@@ -1121,9 +1121,13 @@ _SUGGEST_SYSTEM_PROMPT = (
     "themselves, or a photo of a person, keep identity-preserving "
     "wording (the same person, recognizable face, natural proportions). "
     "The two versions should differ in approach or style, not just "
-    "wording. Return ONLY valid JSON in exactly this shape, with no "
-    'markdown, no code fences and no extra text: '
-    '{"suggestions": ["...", "..."]}'
+    "wording. For each version also write a short Persian (Farsi) "
+    "explanation (one sentence) describing what the image will look "
+    "like, so a Persian-speaking user understands it. Return ONLY "
+    "valid JSON in exactly this shape, with no markdown, no code "
+    'fences and no extra text: '
+    '{"suggestions": [{"fa": "...", "en": "..."}, '
+    '{"fa": "...", "en": "..."}]}'
 )
 
 _SUGGEST_TEXT_MODELS = (
@@ -1151,7 +1155,15 @@ def _parse_suggestions(text):
             continue
         items = data.get("suggestions") if isinstance(data, dict) else data
         if isinstance(items, list):
-            out = [str(x).strip() for x in items if str(x).strip()]
+            out = []
+            for x in items:
+                if isinstance(x, dict):
+                    en = str(x.get("en") or "").strip()
+                    fa = str(x.get("fa") or "").strip()
+                    if en:
+                        out.append({"fa": fa, "en": en})
+                elif str(x).strip():
+                    out.append({"fa": "", "en": str(x).strip()})
             if out:
                 return out[:2]
     # fallback: هر خط یک پیشنهاد (شماره/بولت اول خط حذف می‌شود).
@@ -1159,7 +1171,7 @@ def _parse_suggestions(text):
     for line in cleaned.splitlines():
         line = re.sub(r"^\s*(?:[-*•]|\d+[.)])\s*", "", line).strip().strip('"')
         if len(line) >= 15:
-            out.append(line)
+            out.append({"fa": "", "en": line})
         if len(out) >= 2:
             break
     return out[:2]

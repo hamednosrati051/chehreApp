@@ -88,7 +88,8 @@ data class CustomGenerationRequest(val prompt: String, val input_url: String? = 
 // v23: «بهبود پرامپت» — دو پیشنهاد بهتر برای پرامپت کاربر؛ فقط
 // پیشنهاد است و هرگز خودکار جای پرامپت کاربر نمی‌نشیند.
 data class CustomPromptSuggestRequest(val prompt: String)
-data class CustomPromptSuggestResponse(val suggestions: List<String> = emptyList())
+data class PromptSuggestion(val fa: String = "", val en: String = "")
+data class CustomPromptSuggestResponse(val suggestions: List<PromptSuggestion> = emptyList())
 data class GenerationCreated(val id: Long, val status: String)
 data class GenerationStatus(
     val id: Long,
