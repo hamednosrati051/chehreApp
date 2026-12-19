@@ -1213,7 +1213,22 @@ def custom_prompt_suggest():
 
     from .services.image import _model_creds
 
-    rows = (
+    # مدل‌های متنی انتخاب‌شده در ادمین (اصلی + پشتیبان) اول؛ نام مدل
+    # از خود ردیف خوانده می‌شود. اگر انتخابی نباشد/خطا بدهد، رفتار
+    # قبلی (ردیف‌های cloudflare_workers_ai) به‌عنوان پشتیبان می‌ماند.
+    selected = []
+    for key in ("prompt_improve_model_id", "prompt_improve_backup_model_id"):
+        srow = AppSetting.query.get(key)
+        if srow is None:
+            continue
+        try:
+            mid = int(str(srow.value).strip())
+        except (TypeError, ValueError):
+            continue
+        m = AppModel.query.get(mid)
+        if m and m.is_active and m.provider_type == "cloudflare_text" and m not in selected:
+            selected.append(m)
+    legacy = (
         AppModel.query.filter(
             AppModel.provider_type == "cloudflare_workers_ai",
             AppModel.is_active.is_(True),
@@ -1222,6 +1237,7 @@ def custom_prompt_suggest():
         .limit(3)
         .all()
     )
+    rows = selected + [m for m in legacy if m not in selected]
     messages = [
         {"role": "system", "content": _SUGGEST_SYSTEM_PROMPT},
         {"role": "user", "content": prompt},
@@ -1233,7 +1249,11 @@ def custom_prompt_suggest():
             continue
         if not api_key or not base_url:
             continue
-        for text_model in _SUGGEST_TEXT_MODELS:
+        names = []
+        if row.provider_type == "cloudflare_text" and row.provider_model_name:
+            names.append(row.provider_model_name)
+        names += [n for n in _SUGGEST_TEXT_MODELS if n not in names]
+        for text_model in names:
             try:
                 resp = requests.post(
                     f"{base_url}/{text_model}",
@@ -1243,7 +1263,7 @@ def custom_prompt_suggest():
                 )
             except Exception:
                 break  # خطای شبکه روی این ردیف؛ ردیف بعدی
-            if resp.status_code == 404 and text_model != _SUGGEST_TEXT_MODELS[-1]:
+            if resp.status_code == 404 and text_model != names[-1]:
                 continue  # نام مدل fast روی این حساب نیست؛ مدل پایه
             if resp.status_code >= 400:
                 break  # سهمیه/خطای این ردیف؛ ردیف بعدی
@@ -2724,9 +2744,10 @@ def admin_update_model(model_id):
         "generate_image",
         "edit_image",
         "image",
+        "text",
     ):
         return jsonify({"error": "invalid capability"}), 400
-    if body.get("capability") in ("generate_image", "edit_image", "image"):
+    if body.get("capability") in ("generate_image", "edit_image", "image", "text"):
         m.capability = body["capability"]
     if "is_active" in body:
         m.is_active = bool(body["is_active"])
@@ -2761,7 +2782,9 @@ def admin_delete_model(model_id):
     role_keys = ("main_image_model_id", "main_image_model_id_2",
                  "gift_image_model_id", "gift_image_model_id_2",
                  "gift_image_model_id_3", "gift_image_model_id_4",
-                 "gift_image_model_id_5")
+                 "gift_image_model_id_5",
+                 "prompt_improve_model_id",
+                 "prompt_improve_backup_model_id")
     for k in role_keys:
         row = AppSetting.query.get(k)
         if row and str(row.value or "") == str(model_id):
@@ -4145,6 +4168,22 @@ def admin_update_settings():
                         {"error": "fallback model must differ from main model"}
                     ), 400
         body["value"] = str(mid)
+    if body["key"] in ("prompt_improve_model_id", "prompt_improve_backup_model_id"):
+        val = str(body["value"]).strip()
+        if val == "":
+            row = AppSetting.query.get(body["key"])
+            if row:
+                db.session.delete(row)
+                db.session.commit()
+            return jsonify({"key": body["key"], "value": ""})
+        try:
+            mid = int(val)
+        except (TypeError, ValueError):
+            return jsonify({"error": "model id must be an integer"}), 400
+        m = AppModel.query.get(mid)
+        if not m or not m.is_active or m.provider_type != "cloudflare_text":
+            return jsonify({"error": "text model not found or not active"}), 400
+        body["value"] = str(mid)
     if body["key"] in ("min_app_version_code", "min_app_version_code_myket"):
         # حداقل نسخه‌ی اپ برای پاپ‌آپ به‌روزرسانی (نسخه‌ی ۱۳؛ مایکت جدا
         # از v19): عدد صحیح نامنفی؛ مقدار خالی یعنی خاموش (ردیف حذف
@@ -5094,8 +5133,10 @@ def admin_create_model():
     for field in ("name", "capability"):
         if not body.get(field):
             return jsonify({"error": f"{field} required"}), 400
-    if body["capability"] not in ("generate_image", "edit_image", "image"):
-        return jsonify({"error": "app models are image-only"}), 400
+    if body["capability"] not in ("generate_image", "edit_image", "image", "text"):
+        return jsonify({"error": "invalid capability"}), 400
+    if body["capability"] == "text" and body.get("provider_type") != "cloudflare_text":
+        return jsonify({"error": "text models must use cloudflare_text"}), 400
     if body.get("kind") not in (None, "image"):
         return jsonify({"error": "app models are image-only"}), 400
     slug = (body.get("slug") or "").strip() or _slugify(body["name"])

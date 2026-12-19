@@ -237,9 +237,9 @@
       <input id="m-name" placeholder="نام نمایشی (مثلا Sunburst)" class="full" required>
       <input id="m-slug" placeholder="اسلاگ یکتا (خالی = خودکار از نام)" class="full">
       <input id="m-provider" placeholder="provider (مثلا avalai)" required>
-      <select id="m-ptype"><option value="openai_compat">openai_compat</option><option value="async_generation">async_generation</option><option value="async_generation_video">async_generation_video</option><option value="chat_image_edit_gemini">chat_image_edit_gemini</option><option value="cloudflare_workers_ai">cloudflare_workers_ai</option></select>
+      <select id="m-ptype"><option value="openai_compat">openai_compat</option><option value="async_generation">async_generation</option><option value="async_generation_video">async_generation_video</option><option value="chat_image_edit_gemini">chat_image_edit_gemini</option><option value="cloudflare_workers_ai">cloudflare_workers_ai</option><option value="cloudflare_text">cloudflare_text (متنی — بهبود پرامپت)</option></select>
       <input id="m-pname" placeholder="نام مدل نزد provider (مثلا gpt-image-2.5-sunburst)" class="full" required>
-      <select id="m-cap"><option value="generate_image">generate_image</option><option value="edit_image">edit_image</option><option value="image">image</option></select>
+      <select id="m-cap"><option value="generate_image">generate_image</option><option value="edit_image">edit_image</option><option value="image">image</option><option value="text">text (متنی)</option></select>
       <select id="m-pricing"><option value="image_count">image_count</option><option value="token">token</option></select>
       <input id="m-tok" placeholder="tokenizer_encoding (برای تصویر لازم نیست)">
       <input id="m-desc" placeholder="توضیحات" class="full">
@@ -384,6 +384,8 @@
     </form>
     <form class="grid" onsubmit="saveImproveToggle(event)">
       <label><input type="checkbox" id="s-improve" checked> بهبود پرامپت فعال (دکمه‌ی «بهبود پرامپت» در عکس سفارشی؛ خاموش = دکمه در اپ دیده نمی‌شود)</label>
+      <label>مدل اصلی بهبود پرامپت <select id="s-improve-model"><option value="">— پیش‌فرض —</option></select></label>
+      <label>مدل پشتیبان بهبود پرامپت <select id="s-improve-backup"><option value="">— ندارد —</option></select></label>
       <button>ذخیره بهبود پرامپت</button>
     </form>
     <form class="grid" onsubmit="saveSmsToggle(event)">
@@ -1046,6 +1048,13 @@ async function loadSettings(){ loadPublicSettings(); const ss = await api('/admi
   const gm = {}; ss.forEach(s => gm[s.key] = s.value);
   $('s-gift').checked = gm.entry_gift_enabled !== '0' && (gm.entry_gift_enabled || '').toLowerCase() !== 'false';
   $('s-improve').checked = gm.custom_prompt_improve_enabled !== '0';
+  try { const ms = models.length ? models : await api('/admin/models');
+    const topts = ms.filter(m => m.provider_type === 'cloudflare_text' && m.is_active).map(m => `<option value="${m.id}">${m.id} — ${esc(m.name)} (${esc(m.provider_model_name || '')})</option>`).join('');
+    $('s-improve-model').innerHTML = '<option value="">— پیش‌فرض —</option>' + topts;
+    $('s-improve-backup').innerHTML = '<option value="">— ندارد —</option>' + topts;
+    if (gm.prompt_improve_model_id) $('s-improve-model').value = gm.prompt_improve_model_id;
+    if (gm.prompt_improve_backup_model_id) $('s-improve-backup').value = gm.prompt_improve_backup_model_id;
+  } catch(_){}
   $('s-sms').checked = gm.sms_login_disabled === '1';
   $('s-myket-bazaar').checked = gm.myket_bazaar_login_disabled !== '0';
   $('s-myket-sms').checked = gm.myket_sms_login_disabled === '1';
@@ -1054,7 +1063,7 @@ async function loadSettings(){ loadPublicSettings(); const ss = await api('/admi
   $('s-list').innerHTML = ss.length ? `<table><tr><th>کلید</th><th>مقدار</th></tr>` + ss.map(s => `<tr><td>${esc(s.key)}</td><td>${esc(s.value)}</td></tr>`).join('') + '</table>' : '<p class="muted">تنظیمی نیست.</p>'; }
 async function saveSetting(e){ e.preventDefault(); try { await api('/admin/settings', 'PATCH', {key: $('s-key').value.trim(), value: $('s-val').value.trim()}); setMsg('تنظیم ذخیره شد.', true); loadSettings(); } catch(err){ setMsg(err.message); } }
 async function saveGiftToggle(e){ e.preventDefault(); try { await api('/admin/settings', 'PATCH', {key: 'entry_gift_enabled', value: $('s-gift').checked ? '1' : '0'}); setMsg('تنظیم هدیه‌ی ورود ذخیره شد.', true); loadSettings(); } catch(err){ setMsg(err.message); } }
-async function saveImproveToggle(e){ e.preventDefault(); try { await api('/admin/settings', 'PATCH', {key: 'custom_prompt_improve_enabled', value: $('s-improve').checked ? '1' : '0'}); setMsg('تنظیم بهبود پرامپت ذخیره شد.', true); loadSettings(); } catch(err){ setMsg(err.message); } }
+async function saveImproveToggle(e){ e.preventDefault(); try { await api('/admin/settings', 'PATCH', {key: 'custom_prompt_improve_enabled', value: $('s-improve').checked ? '1' : '0'}); await api('/admin/settings', 'PATCH', {key: 'prompt_improve_model_id', value: $('s-improve-model').value}); await api('/admin/settings', 'PATCH', {key: 'prompt_improve_backup_model_id', value: $('s-improve-backup').value}); setMsg('تنظیم بهبود پرامپت ذخیره شد.', true); loadSettings(); } catch(err){ setMsg(err.message); } }
 async function saveSmsToggle(e){ e.preventDefault(); try { await api('/admin/settings', 'PATCH', {key: 'sms_login_disabled', value: $('s-sms').checked ? '1' : '0'}); setMsg('تنظیم ورود با پیامک (بازار) ذخیره شد.', true); loadSettings(); } catch(err){ setMsg(err.message); } }
 async function saveMyketBazaarToggle(e){ e.preventDefault(); try { await api('/admin/settings', 'PATCH', {key: 'myket_bazaar_login_disabled', value: $('s-myket-bazaar').checked ? '1' : '0'}); setMsg('تنظیم ورود با بازار (مایکت) ذخیره شد.', true); loadSettings(); } catch(err){ setMsg(err.message); } }
 async function saveMyketSmsToggle(e){ e.preventDefault(); try { await api('/admin/settings', 'PATCH', {key: 'myket_sms_login_disabled', value: $('s-myket-sms').checked ? '1' : '0'}); setMsg('تنظیم ورود با پیامک (مایکت) ذخیره شد.', true); loadSettings(); } catch(err){ setMsg(err.message); } }
