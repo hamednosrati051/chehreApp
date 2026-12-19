@@ -487,16 +487,7 @@ def list_categories():
         .all()
     )
     return jsonify(
-        [
-            {
-                "id": c.id,
-                "name": c.name,
-                "slug": c.slug,
-                # v23 (افزایشی): خالی یعنی اپ آیکون داخلی slug را نشان دهد.
-                "icon_url": c.icon_url,
-            }
-            for c in cats
-        ]
+        [{"id": c.id, "name": c.name, "slug": c.slug} for c in cats]
     )
 
 
@@ -4007,16 +3998,7 @@ def _category_admin(c):
         "slug": c.slug,
         "sort_order": c.sort_order,
         "is_active": bool(c.is_active),
-        "icon_url": c.icon_url,
     }
-
-
-def _clean_icon_url(value):
-    """icon_url دسته (v23): رشته‌ی خالی/نبودن یعنی None (آیکون داخلی اپ)."""
-    if not isinstance(value, str):
-        return None
-    value = value.strip()
-    return value[:500] or None
 
 
 @admin_bp.get("/admin/categories")
@@ -4039,7 +4021,6 @@ def admin_create_category():
         slug=body["slug"],
         sort_order=body.get("sort_order", 0),
         is_active=bool(body.get("is_active", True)),
-        icon_url=_clean_icon_url(body.get("icon_url")),
     )
     db.session.add(c)
     db.session.commit()
@@ -4062,8 +4043,6 @@ def admin_update_category(category_id):
             setattr(c, field, body[field])
     if "is_active" in body:
         c.is_active = bool(body["is_active"])
-    if "icon_url" in body:
-        c.icon_url = _clean_icon_url(body.get("icon_url"))
     db.session.commit()
     return jsonify(_category_admin(c))
 

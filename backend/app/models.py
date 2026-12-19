@@ -129,9 +129,6 @@ class AppCategory(db.Model):
     slug = db.Column(db.String(100), unique=True, nullable=False)
     sort_order = db.Column(db.Integer, default=0, nullable=False)
     is_active = db.Column(db.Boolean, default=True, nullable=False)
-    # v23: آیکون دسته (افزایشی، nullable)؛ خالی یعنی اپ آیکون داخلی
-    # خودش را بر اساس slug نشان می‌دهد.
-    icon_url = db.Column(db.String(500))
 
 
 class AppWorld(db.Model):
