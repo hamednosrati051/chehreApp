@@ -186,6 +186,7 @@
       <input id="c-name" placeholder="نام (مثلا تاریخی)" required>
       <input id="c-slug" placeholder="اسلاگ لاتین (مثلا tarikhi)" required>
       <input id="c-sort" type="number" value="0" placeholder="ترتیب">
+      <input id="c-icon" placeholder="آدرس آیکون دسته (خالی = آیکون داخلی اپ)" dir="ltr">
       <label><input id="c-act" type="checkbox" checked> فعال</label>
       <button>ذخیره دسته</button>
     </form>
@@ -380,6 +381,10 @@
     <form class="grid" onsubmit="saveGiftToggle(event)">
       <label><input type="checkbox" id="s-gift"> هدیه‌ی ورود برای کاربران جدید (فعال = کاربر جدید ۱ تصویر هدیه می‌گیرد؛ غیرفعال = کاربر جدید هدیه نمی‌گیرد)</label>
       <button>ذخیره هدیه‌ی ورود</button>
+    </form>
+    <form class="grid" onsubmit="saveImproveToggle(event)">
+      <label><input type="checkbox" id="s-improve" checked> بهبود پرامپت فعال (دکمه‌ی «بهبود پرامپت» در عکس سفارشی؛ خاموش = دکمه در اپ دیده نمی‌شود)</label>
+      <button>ذخیره بهبود پرامپت</button>
     </form>
     <form class="grid" onsubmit="saveSmsToggle(event)">
       <label><input type="checkbox" id="s-sms"> غیرفعال کردن ورود با پیامک (بازار) (فعال = ورود با پیامک خاموش و کاربر به ورود با بازار هدایت می‌شود)</label>
@@ -831,10 +836,10 @@ async function setFresh(action, wid){ if(!wid) return; try { await api('/admin/f
 async function clearFresh(wid){ try { await api('/admin/fresh/' + wid, 'DELETE'); setMsg('به خودکار برگشت.', true); loadFresh(); } catch(err){ setMsg(err.message); } }
 
 async function loadCats(){ cats = await api('/admin/categories');
-  $('c-list').innerHTML = cats.length ? `<table><tr><th>نام</th><th>اسلاگ</th><th>ترتیب</th><th>فعال</th><th></th></tr>` +
-    cats.map(c => `<tr><td>${esc(c.name)}</td><td>${esc(c.slug)}</td><td>${c.sort_order}</td><td>${c.is_active ? '✓' : '—'}</td><td><button class="small" onclick='editCat(${JSON.stringify(c).replace(/'/g, "&#39;")})'>ویرایش</button> <button class="small danger" onclick="delCat(${c.id})">حذف</button></td></tr>`).join('') + '</table>' : '<p class="muted">دسته‌ای نیست.</p>'; }
-function editCat(c){ editingCat = c.id; $('c-name').value = c.name; $('c-slug').value = c.slug; $('c-sort').value = c.sort_order; $('c-act').checked = c.is_active; }
-async function saveCat(e){ e.preventDefault(); const body = {name: $('c-name').value.trim(), slug: $('c-slug').value.trim(), sort_order: +$('c-sort').value, is_active: $('c-act').checked};
+  $('c-list').innerHTML = cats.length ? `<table><tr><th>نام</th><th>اسلاگ</th><th>ترتیب</th><th>آیکون</th><th>فعال</th><th></th></tr>` +
+    cats.map(c => `<tr><td>${esc(c.name)}</td><td>${esc(c.slug)}</td><td>${c.sort_order}</td><td>${c.icon_url ? `<img src="${esc(c.icon_url)}" alt="" style="width:28px;height:28px;border-radius:7px;object-fit:cover;">` : '—'}</td><td>${c.is_active ? '✓' : '—'}</td><td><button class="small" onclick='editCat(${JSON.stringify(c).replace(/'/g, "&#39;")})'>ویرایش</button> <button class="small danger" onclick="delCat(${c.id})">حذف</button></td></tr>`).join('') + '</table>' : '<p class="muted">دسته‌ای نیست.</p>'; }
+function editCat(c){ editingCat = c.id; $('c-name').value = c.name; $('c-slug').value = c.slug; $('c-sort').value = c.sort_order; $('c-icon').value = c.icon_url || ''; $('c-act').checked = c.is_active; }
+async function saveCat(e){ e.preventDefault(); const body = {name: $('c-name').value.trim(), slug: $('c-slug').value.trim(), sort_order: +$('c-sort').value, icon_url: $('c-icon').value.trim() || null, is_active: $('c-act').checked};
   try { editingCat ? await api('/admin/categories/' + editingCat, 'PATCH', body) : await api('/admin/categories', 'POST', body); setMsg('دسته ذخیره شد.', true); editingCat = null; e.target.reset(); loadCats(); } catch(err){ setMsg(err.message); } }
 async function delCat(id){ if(!confirm('دسته حذف شود؟ (اگر دنیا داشته باشد رد می‌شود)')) return; try { await api('/admin/categories/' + id, 'DELETE'); loadCats(); } catch(err){ setMsg(err.message); } }
 
@@ -1040,6 +1045,7 @@ async function delAdmin(id){ if(!confirm('ادمین حذف شود؟')) return; 
 async function loadSettings(){ loadPublicSettings(); const ss = await api('/admin/settings');
   const gm = {}; ss.forEach(s => gm[s.key] = s.value);
   $('s-gift').checked = gm.entry_gift_enabled !== '0' && (gm.entry_gift_enabled || '').toLowerCase() !== 'false';
+  $('s-improve').checked = gm.custom_prompt_improve_enabled !== '0';
   $('s-sms').checked = gm.sms_login_disabled === '1';
   $('s-myket-bazaar').checked = gm.myket_bazaar_login_disabled !== '0';
   $('s-myket-sms').checked = gm.myket_sms_login_disabled === '1';
@@ -1048,6 +1054,7 @@ async function loadSettings(){ loadPublicSettings(); const ss = await api('/admi
   $('s-list').innerHTML = ss.length ? `<table><tr><th>کلید</th><th>مقدار</th></tr>` + ss.map(s => `<tr><td>${esc(s.key)}</td><td>${esc(s.value)}</td></tr>`).join('') + '</table>' : '<p class="muted">تنظیمی نیست.</p>'; }
 async function saveSetting(e){ e.preventDefault(); try { await api('/admin/settings', 'PATCH', {key: $('s-key').value.trim(), value: $('s-val').value.trim()}); setMsg('تنظیم ذخیره شد.', true); loadSettings(); } catch(err){ setMsg(err.message); } }
 async function saveGiftToggle(e){ e.preventDefault(); try { await api('/admin/settings', 'PATCH', {key: 'entry_gift_enabled', value: $('s-gift').checked ? '1' : '0'}); setMsg('تنظیم هدیه‌ی ورود ذخیره شد.', true); loadSettings(); } catch(err){ setMsg(err.message); } }
+async function saveImproveToggle(e){ e.preventDefault(); try { await api('/admin/settings', 'PATCH', {key: 'custom_prompt_improve_enabled', value: $('s-improve').checked ? '1' : '0'}); setMsg('تنظیم بهبود پرامپت ذخیره شد.', true); loadSettings(); } catch(err){ setMsg(err.message); } }
 async function saveSmsToggle(e){ e.preventDefault(); try { await api('/admin/settings', 'PATCH', {key: 'sms_login_disabled', value: $('s-sms').checked ? '1' : '0'}); setMsg('تنظیم ورود با پیامک (بازار) ذخیره شد.', true); loadSettings(); } catch(err){ setMsg(err.message); } }
 async function saveMyketBazaarToggle(e){ e.preventDefault(); try { await api('/admin/settings', 'PATCH', {key: 'myket_bazaar_login_disabled', value: $('s-myket-bazaar').checked ? '1' : '0'}); setMsg('تنظیم ورود با بازار (مایکت) ذخیره شد.', true); loadSettings(); } catch(err){ setMsg(err.message); } }
 async function saveMyketSmsToggle(e){ e.preventDefault(); try { await api('/admin/settings', 'PATCH', {key: 'myket_sms_login_disabled', value: $('s-myket-sms').checked ? '1' : '0'}); setMsg('تنظیم ورود با پیامک (مایکت) ذخیره شد.', true); loadSettings(); } catch(err){ setMsg(err.message); } }

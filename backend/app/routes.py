@@ -1,7 +1,9 @@
 """روت‌های API اپ: auth / محتوا / تولید / سکه / گالری."""
 
 import datetime
+import json
 import os
+import re
 import random
 import uuid
 from functools import wraps
@@ -111,6 +113,16 @@ def _custom_prompt_coins():
     except (TypeError, ValueError):
         return DEFAULT_IMAGE_COINS
     return value if value > 0 else DEFAULT_IMAGE_COINS
+
+
+def _custom_prompt_improve_enabled():
+    """«بهبود پرامپت» (v23) روشن است؟ کلید custom_prompt_improve_enabled
+    در app_settings؛ نبودن کلید یعنی روشن (پیش‌فرض «1» در تنظیمات
+    عمومی)، فقط مقدار صریح غیر از «1» آن را خاموش می‌کند."""
+    row = AppSetting.query.get("custom_prompt_improve_enabled")
+    if row is None:
+        return True
+    return str(row.value).strip() == "1"
 
 
 def _entry_gift_enabled():
@@ -475,7 +487,16 @@ def list_categories():
         .all()
     )
     return jsonify(
-        [{"id": c.id, "name": c.name, "slug": c.slug} for c in cats]
+        [
+            {
+                "id": c.id,
+                "name": c.name,
+                "slug": c.slug,
+                # v23 (افزایشی): خالی یعنی اپ آیکون داخلی slug را نشان دهد.
+                "icon_url": c.icon_url,
+            }
+            for c in cats
+        ]
     )
 
 
@@ -1085,6 +1106,155 @@ def my_custom_prompts():
     return jsonify(out)
 
 
+
+# ---------------- custom prompt improve (v23) ----------------
+
+_SUGGEST_SYSTEM_PROMPT = (
+    "You rewrite a user's image-generation prompt into improved versions. "
+    "Preserve the user's intent, subject and any specific details they "
+    "mentioned; do not change the topic. Make each version a detailed "
+    "English image-generation prompt that clarifies composition, "
+    "lighting, mood and visual style. If the user mentions a person, "
+    "themselves, or a photo of a person, keep identity-preserving "
+    "wording (the same person, recognizable face, natural proportions). "
+    "The two versions should differ in approach or style, not just "
+    "wording. Return ONLY valid JSON in exactly this shape, with no "
+    'markdown, no code fences and no extra text: '
+    '{"suggestions": ["...", "..."]}'
+)
+
+_SUGGEST_TEXT_MODELS = (
+    "@cf/meta/llama-3.1-8b-instruct-fast",
+    "@cf/meta/llama-3.1-8b-instruct",
+)
+
+
+def _parse_suggestions(text):
+    """متن پاسخ مدل متنی -> حداکثر ۲ پیشنهاد؛ JSON اول، وگرنه خط‌ها."""
+    if not isinstance(text, str) or not text.strip():
+        return []
+    cleaned = text.strip()
+    # حذف حصار کد (```json ... ```) اگر مدل برگردانده باشد.
+    cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
+    cleaned = re.sub(r"\s*```$", "", cleaned).strip()
+    candidates = [cleaned]
+    start, end = cleaned.find("{"), cleaned.rfind("}")
+    if start >= 0 and end > start:
+        candidates.append(cleaned[start : end + 1])
+    for cand in candidates:
+        try:
+            data = json.loads(cand)
+        except Exception:
+            continue
+        items = data.get("suggestions") if isinstance(data, dict) else data
+        if isinstance(items, list):
+            out = [str(x).strip() for x in items if str(x).strip()]
+            if out:
+                return out[:2]
+    # fallback: هر خط یک پیشنهاد (شماره/بولت اول خط حذف می‌شود).
+    out = []
+    for line in cleaned.splitlines():
+        line = re.sub(r"^\s*(?:[-*•]|\d+[.)])\s*", "", line).strip().strip('"')
+        if len(line) >= 15:
+            out.append(line)
+        if len(out) >= 2:
+            break
+    return out[:2]
+
+
+def _cloudflare_text_response(payload):
+    """متن پاسخ Workers AI؛ شکل‌های result.response و choices هر دو."""
+    if not isinstance(payload, dict):
+        return ""
+    result = payload.get("result")
+    if isinstance(result, dict):
+        if isinstance(result.get("response"), str):
+            return result["response"]
+        choices = result.get("choices")
+    else:
+        choices = payload.get("choices")
+    if isinstance(payload.get("response"), str):
+        return payload["response"]
+    if isinstance(choices, list) and choices:
+        first = choices[0] or {}
+        msg = first.get("message") or {}
+        if isinstance(msg.get("content"), str):
+            return msg["content"]
+        if isinstance(first.get("text"), str):
+            return first["text"]
+    return ""
+
+
+@generations_bp.post("/custom-prompt/suggest")
+@require_auth
+def custom_prompt_suggest():
+    """«بهبود پرامپت» (v23): ۲ پیشنهاد پرامپت بهتر، بدون سکه.
+
+    با مدل متنی رایگان Cloudflare Workers AI و اعتبار همان ردیف‌های
+    فعال cloudflare_workers_ai (حداکثر ۳ ردیف به ترتیب id؛ اگر یکی
+    خطا داد/سهمیه‌اش تمام بود، بعدی). خاموش بودن تنظیم
+    custom_prompt_improve_enabled یعنی 403 و هیچ تماسی گرفته نمی‌شود.
+    نسخه‌های قدیمی اپ این endpoint را نمی‌شناسند؛ کاملاً افزایشی است.
+    """
+    if not _custom_prompt_improve_enabled():
+        return jsonify({"error": "disabled"}), 403
+    body = request.json or {}
+    prompt = body.get("prompt")
+    if not isinstance(prompt, str) or not prompt.strip():
+        return jsonify({"error": "اول پرامپت رو بنویس."}), 400
+    prompt = prompt.strip()
+    if len(prompt) > 1000:
+        return jsonify({"error": "پرامپتت طولانیه؛ کوتاه‌ترش کن."}), 400
+
+    import requests
+
+    from .services.image import _model_creds
+
+    rows = (
+        AppModel.query.filter(
+            AppModel.provider_type == "cloudflare_workers_ai",
+            AppModel.is_active.is_(True),
+        )
+        .order_by(AppModel.id)
+        .limit(3)
+        .all()
+    )
+    messages = [
+        {"role": "system", "content": _SUGGEST_SYSTEM_PROMPT},
+        {"role": "user", "content": prompt},
+    ]
+    for row in rows:
+        try:
+            api_key, base_url, _model_name = _model_creds(row)
+        except Exception:
+            continue
+        if not api_key or not base_url:
+            continue
+        for text_model in _SUGGEST_TEXT_MODELS:
+            try:
+                resp = requests.post(
+                    f"{base_url}/{text_model}",
+                    headers={"Authorization": f"Bearer {api_key}"},
+                    json={"messages": messages, "max_tokens": 600},
+                    timeout=60,
+                )
+            except Exception:
+                break  # خطای شبکه روی این ردیف؛ ردیف بعدی
+            if resp.status_code == 404 and text_model != _SUGGEST_TEXT_MODELS[-1]:
+                continue  # نام مدل fast روی این حساب نیست؛ مدل پایه
+            if resp.status_code >= 400:
+                break  # سهمیه/خطای این ردیف؛ ردیف بعدی
+            try:
+                text = _cloudflare_text_response(resp.json())
+            except Exception:
+                break
+            suggestions = _parse_suggestions(text)
+            if len(suggestions) >= 2:
+                return jsonify({"suggestions": suggestions[:2]})
+            break  # پاسخ ناقص از این ردیف؛ ردیف بعدی
+    return jsonify({"error": "suggest failed"}), 502
+
+
 def _spent_generation_ids(gen_ids):
     """شناسه‌ی تولیدهای پولی از روی دفتر سکه: سطر spend یعنی پولی.
 
@@ -1581,7 +1751,7 @@ def public_gallery():
 # ---------------- world detail ----------------
 
 
-PUBLIC_SETTINGS = ("about_us", "support_info", "bug_report_info", "bazaar_url", "myket_url", "rules_privacy", "entry_gift_enabled", "promo_modal_title", "promo_modal_body", "promo_modal_show_number", "promo_modal_enabled", "myket_bazaar_login_disabled", "myket_sms_login_disabled", "slot1_ad1_enabled", "slot1_ad1_title", "slot1_ad1_body", "slot1_ad1_bazaar_url", "slot1_ad1_site_url", "slot1_ad1_icon_url", "slot1_ad1_enabled_myket", "slot1_ad2_enabled", "slot1_ad2_title", "slot1_ad2_body", "slot1_ad2_bazaar_url", "slot1_ad2_site_url", "slot1_ad2_icon_url", "slot1_ad2_enabled_myket", "slot2_enabled", "slot2_enabled_myket", "slot2_adivery_app_id", "slot2_adivery_placement_id")
+PUBLIC_SETTINGS = ("about_us", "support_info", "bug_report_info", "bazaar_url", "myket_url", "rules_privacy", "entry_gift_enabled", "promo_modal_title", "promo_modal_body", "promo_modal_show_number", "promo_modal_enabled", "myket_bazaar_login_disabled", "myket_sms_login_disabled", "slot1_ad1_enabled", "slot1_ad1_title", "slot1_ad1_body", "slot1_ad1_bazaar_url", "slot1_ad1_site_url", "slot1_ad1_icon_url", "slot1_ad1_enabled_myket", "slot1_ad2_enabled", "slot1_ad2_title", "slot1_ad2_body", "slot1_ad2_bazaar_url", "slot1_ad2_site_url", "slot1_ad2_icon_url", "slot1_ad2_enabled_myket", "slot2_enabled", "slot2_enabled_myket", "slot2_adivery_app_id", "slot2_adivery_placement_id", "custom_prompt_improve_enabled")
 
 # پیش‌فرض‌های اسلات‌های تبلیغاتی خانه (v19، item 6): وقتی ادمین هنوز
 # چیزی ذخیره نکرده، اپ همین‌ها را می‌بیند — تبلیغ اول نورا روشن است،
@@ -1606,6 +1776,9 @@ AD_SLOT_DEFAULTS = {
     "slot2_enabled_myket": "0",
     "slot2_adivery_app_id": "ba6b5953-8bbf-46a9-bd80-3e118d14cff5",
     "slot2_adivery_placement_id": "d7a4eb79-dba7-49ee-ab5f-3225d5aab44b",
+    # v23: «بهبود پرامپت» پیش‌فرض روشن است تا اپ دکمه را نشان دهد؛
+    # ادمین با ذخیره‌ی «0» خاموشش می‌کند.
+    "custom_prompt_improve_enabled": "1",
 }
 
 
@@ -3834,7 +4007,16 @@ def _category_admin(c):
         "slug": c.slug,
         "sort_order": c.sort_order,
         "is_active": bool(c.is_active),
+        "icon_url": c.icon_url,
     }
+
+
+def _clean_icon_url(value):
+    """icon_url دسته (v23): رشته‌ی خالی/نبودن یعنی None (آیکون داخلی اپ)."""
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    return value[:500] or None
 
 
 @admin_bp.get("/admin/categories")
@@ -3857,6 +4039,7 @@ def admin_create_category():
         slug=body["slug"],
         sort_order=body.get("sort_order", 0),
         is_active=bool(body.get("is_active", True)),
+        icon_url=_clean_icon_url(body.get("icon_url")),
     )
     db.session.add(c)
     db.session.commit()
@@ -3879,6 +4062,8 @@ def admin_update_category(category_id):
             setattr(c, field, body[field])
     if "is_active" in body:
         c.is_active = bool(body["is_active"])
+    if "icon_url" in body:
+        c.icon_url = _clean_icon_url(body.get("icon_url"))
     db.session.commit()
     return jsonify(_category_admin(c))
 
