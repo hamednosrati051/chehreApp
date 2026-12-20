@@ -141,7 +141,7 @@
       <button>اعمال فیلتر</button>
     </form>
     <div id="dash-cards" style="display:flex;gap:12px;flex-wrap:wrap;margin-top:14px;"></div>
-    <p class="muted">سکه‌ی استفاده‌نشده = جمع موجودی فعلی همه‌ی کاربران (بدون فیلتر تاریخ). تعداد عکس‌ها فقط تولیدهای موفق (done) در بازه‌ی انتخابی است؛ پولی یعنی سکه از کاربر کم شده.</p>
+    <p class="muted">سکه‌ی استفاده‌نشده = جمع موجودی فعلی همه‌ی کاربران (بدون فیلتر تاریخ). تعداد عکس‌ها فقط تولیدهای موفق (done) در بازه‌ی انتخابی است؛ پولی یعنی سکه از کاربر کم شده. «روی دیسک» یعنی فایل عکس هنوز روی سرور هست (بدون فیلتر تاریخ = همه‌ی عکس‌های فعلی روی دیسک).</p>
   </section>
 
   <section id="worlds" class="on">
@@ -935,7 +935,10 @@ async function loadDashboard(){
     card('کل عکس‌های تولیدشده', r.total_images) +
     card('عکس پولی تولیدشده', r.paid_images) +
     card('عکس رایگان تولیدشده', r.free_images) +
-    card('نتیجه‌ی فیلتر نوع', r.filtered_images);
+    card('نتیجه‌ی فیلتر نوع', r.filtered_images) +
+    card('کل عکس‌های روی دیسک', r.on_disk_total) +
+    card('عکس پولی روی دیسک', r.on_disk_paid) +
+    card('عکس رایگان روی دیسک', r.on_disk_free);
 }
 const purchaseFa = {pending: 'در انتظار', verified: 'تأییدشده', consumed: 'مصرف‌شده', failed: 'ناموفق'};
 async function loadPurchases(){ const q = new URLSearchParams({gateway: $('pu-gateway').value, status: $('pu-status').value, mobile: $('pu-mobile').value.trim(), user_id: $('pu-user-id').value.trim(), token: $('pu-token').value.trim(), date_from: jalaliInputToGregorian($('pu-from').value), date_to: jalaliInputToGregorian($('pu-to').value), page: puPageNo});

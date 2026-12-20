@@ -3796,6 +3796,33 @@ def admin_dashboard():
     free = total - paid
     typ = (request.args.get("type") or "").strip()
     filtered = {"paid": paid, "free": free}.get(typ, total)
+    # عکس‌های موجود روی دیسک: از همان بازه‌ی انتخابی، فقط تولیدهایی که
+    # output_url دارند و فایلشان واقعاً زیر static/uploads هست (خواندنی).
+    def _on_disk(url):
+        from urllib.parse import urlparse
+
+        parsed = urlparse(url or "")
+        if parsed.netloc not in ("", "chehre.inourai.ir", "171.22.25.152:5001"):
+            return False
+        if not parsed.path.startswith("/static/uploads/"):
+            return False
+        return os.path.isfile(
+            os.path.join(_uploads_dir(), os.path.basename(parsed.path))
+        )
+
+    disk_q = q.filter(AppGeneration.output_url.isnot(None))
+    on_disk_total = sum(
+        1 for (url,) in disk_q.with_entities(AppGeneration.output_url).all()
+        if _on_disk(url)
+    )
+    on_disk_paid = sum(
+        1
+        for (url,) in disk_q.filter(paid_exists)
+        .with_entities(AppGeneration.output_url)
+        .all()
+        if _on_disk(url)
+    )
+    on_disk_free = on_disk_total - on_disk_paid
     unused = int(db.session.query(func.coalesce(func.sum(AppCoinBalance.balance), 0)).scalar() or 0)
     users_with_coins = AppCoinBalance.query.filter(AppCoinBalance.balance > 0).count()
     return jsonify({
@@ -3805,6 +3832,9 @@ def admin_dashboard():
         "paid_images": paid,
         "free_images": free,
         "filtered_images": filtered,
+        "on_disk_total": on_disk_total,
+        "on_disk_paid": on_disk_paid,
+        "on_disk_free": on_disk_free,
         "type": typ or "all",
     })
 
