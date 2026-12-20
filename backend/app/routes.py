@@ -10,7 +10,7 @@ from functools import wraps
 
 import jwt
 from flask import Blueprint, current_app, g, jsonify, request
-from sqlalchemy import func, or_
+from sqlalchemy import exists, func, or_
 from sqlalchemy.exc import IntegrityError
 from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.utils import secure_filename
@@ -21,6 +21,7 @@ from .models import (
     AppAnnouncement,
     AppCategory,
     AppDeviceToken,
+    AppCoinBalance,
     AppCoinLedger,
     AppCoinPack,
     AppFavorite,
@@ -3759,6 +3760,53 @@ def admin_gallery_delete(row_id):
     db.session.delete(r)
     db.session.commit()
     return jsonify({"ok": True})
+
+
+@admin_bp.get("/admin/dashboard")
+@require_admin
+def admin_dashboard():
+    """داشبورد ادمین: سکه‌ی استفاده‌نشده‌ی کاربران + تعداد عکس‌های
+    تولیدشده (کل/پولی/رایگان) با فیلتر بازه‌ی تاریخ و نوع.
+    فقط خواندنی و افزایشی؛ هیچ مسیر موجودی را تغییر نمی‌دهد.
+    پولی = سطر spend در دفتر سکه دارد (همان قانون is_free بقیه‌ی ادمین)."""
+    q = AppGeneration.query.filter(
+        AppGeneration.kind == "image",
+        AppGeneration.status == "done",
+    )
+    for arg in ("date_from", "date_to"):
+        val = request.args.get(arg)
+        if val:
+            try:
+                dt = datetime.datetime.strptime(val, "%Y-%m-%d")
+            except ValueError:
+                continue
+            # روز تقویمی تهران؛ created_at به UTC است (مثل فیلتر پرداخت‌ها).
+            dt = dt - datetime.timedelta(hours=3, minutes=30)
+            if arg == "date_from":
+                q = q.filter(AppGeneration.created_at >= dt)
+            else:
+                q = q.filter(AppGeneration.created_at < dt + datetime.timedelta(days=1))
+    paid_exists = exists().where(
+        AppCoinLedger.ref_type == "generation",
+        AppCoinLedger.ref_id == AppGeneration.id,
+        AppCoinLedger.reason == "spend",
+    )
+    total = q.count()
+    paid = q.filter(paid_exists).count()
+    free = total - paid
+    typ = (request.args.get("type") or "").strip()
+    filtered = {"paid": paid, "free": free}.get(typ, total)
+    unused = int(db.session.query(func.coalesce(func.sum(AppCoinBalance.balance), 0)).scalar() or 0)
+    users_with_coins = AppCoinBalance.query.filter(AppCoinBalance.balance > 0).count()
+    return jsonify({
+        "unused_coins": unused,
+        "users_with_coins": users_with_coins,
+        "total_images": total,
+        "paid_images": paid,
+        "free_images": free,
+        "filtered_images": filtered,
+        "type": typ or "all",
+    })
 
 
 @admin_bp.get("/admin/generations")

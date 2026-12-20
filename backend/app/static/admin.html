@@ -109,6 +109,7 @@
   <div id="mainview" style="display:none;">
   <div id="msg"></div>
   <div id="tabs">
+    <button data-tab="dashboard" onclick="showTab('dashboard')">داشبورد</button>
     <button data-tab="worlds" class="on" onclick="showTab('worlds')">دنیاها</button>
     <button data-tab="trends" onclick="showTab('trends')">ترندها</button>
     <button data-tab="fresh" onclick="showTab('fresh')">تازه‌های هفته</button>
@@ -130,6 +131,18 @@
     <button data-tab="blocklist" onclick="showTab('blocklist')">کلمات غیرمجاز</button>
     <button data-tab="notifs" onclick="showTab('notifs')">اعلان‌ها</button>
   </div>
+
+  <section id="dashboard">
+    <h2>داشبورد</h2>
+    <form class="grid" onsubmit="applyDashFilter(event)">
+      <label>از تاریخ: <input id="dash-from" type="text" inputmode="numeric" dir="ltr" placeholder="1405/09/01" onclick="openJcal(this)"></label>
+      <label>تا تاریخ: <input id="dash-to" type="text" inputmode="numeric" dir="ltr" placeholder="1405/09/01" onclick="openJcal(this)"></label>
+      <label>نوع عکس: <select id="dash-type"><option value="">همه</option><option value="paid">پولی</option><option value="free">رایگان</option></select></label>
+      <button>اعمال فیلتر</button>
+    </form>
+    <div id="dash-cards" style="display:flex;gap:12px;flex-wrap:wrap;margin-top:14px;"></div>
+    <p class="muted">سکه‌ی استفاده‌نشده = جمع موجودی فعلی همه‌ی کاربران (بدون فیلتر تاریخ). تعداد عکس‌ها فقط تولیدهای موفق (done) در بازه‌ی انتخابی است؛ پولی یعنی سکه از کاربر کم شده.</p>
+  </section>
 
   <section id="worlds" class="on">
     <h2>دنیا</h2>
@@ -726,7 +739,7 @@ function applyFilter(listEl){ if (listEl === 'w-list') { wPage = 1; renderWorlds
 function showTab(tab){
   document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
   document.querySelectorAll('section').forEach(s => s.classList.toggle('on', s.id === tab));
-  ({worlds: loadWorlds, trends: loadTrends, fresh: loadFresh, cats: loadCats, packs: loadPacks, models: loadModels,
+  ({dashboard: loadDashboard, worlds: loadWorlds, trends: loadTrends, fresh: loadFresh, cats: loadCats, packs: loadPacks, models: loadModels,
     purchases: loadPurchases, verify: loadVerifyAttempts, stale: loadStale, reports: loadReports, tickets: loadTickets, gallery: loadGallery, ghist: loadGhist, gens: loadGens, inputs: loadInputs, users: loadUsers, admins: loadAdmins,
     settings: loadSettings, blocklist: loadBlocklist, notifs: loadNotifs})[tab]?.().catch(e => setMsg(e.message));
 }
@@ -911,6 +924,19 @@ async function saveModel(e){ e.preventDefault(); const body = {name: $('m-name')
 let puPageNo = 1;
 function puPage(n){ if(n < 1) return; puPageNo = n; loadPurchases(); }
 function applyPuFilter(e){ e.preventDefault(); puPageNo = 1; loadPurchases(); }
+function applyDashFilter(e){ e.preventDefault(); loadDashboard(); }
+async function loadDashboard(){
+  const q = new URLSearchParams({date_from: jalaliInputToGregorian($('dash-from').value), date_to: jalaliInputToGregorian($('dash-to').value), type: $('dash-type').value});
+  const r = await api('/admin/dashboard?' + q);
+  const card = (t,v) => `<div style="background:#0f172a;border:1px solid #334155;border-radius:12px;padding:16px 20px;min-width:170px;"><div class="muted">${t}</div><div style="font-size:26px;font-weight:bold;color:#E8B84B;">${(+v).toLocaleString('fa-IR')}</div></div>`;
+  $('dash-cards').innerHTML =
+    card('سکه‌ی استفاده‌نشده‌ی کاربران', r.unused_coins) +
+    card('کاربران دارای سکه', r.users_with_coins) +
+    card('کل عکس‌های تولیدشده', r.total_images) +
+    card('عکس پولی تولیدشده', r.paid_images) +
+    card('عکس رایگان تولیدشده', r.free_images) +
+    card('نتیجه‌ی فیلتر نوع', r.filtered_images);
+}
 const purchaseFa = {pending: 'در انتظار', verified: 'تأییدشده', consumed: 'مصرف‌شده', failed: 'ناموفق'};
 async function loadPurchases(){ const q = new URLSearchParams({gateway: $('pu-gateway').value, status: $('pu-status').value, mobile: $('pu-mobile').value.trim(), user_id: $('pu-user-id').value.trim(), token: $('pu-token').value.trim(), date_from: jalaliInputToGregorian($('pu-from').value), date_to: jalaliInputToGregorian($('pu-to').value), page: puPageNo});
   const res = await api('/admin/purchases?' + q);
