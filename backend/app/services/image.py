@@ -253,6 +253,203 @@ def _resized_jpeg_bytes(image_path, max_side=1024):
         im.save(buf, "JPEG", quality=88)
         return buf.getvalue()
 
+def _app_config_value(key, env_key, default=""):
+    """مقدار کانفیگ Flask اگر داخل app context هستیم، وگرنه env."""
+    import os
+
+    try:
+        from flask import current_app, has_app_context
+
+        if has_app_context():
+            value = current_app.config.get(key)
+            if value:
+                return value
+    except Exception:
+        pass
+    return os.environ.get(env_key) or default
+
+
+def _provider_input_secret():
+    secret = _app_config_value("SECRET_KEY", "APP_SECRET_KEY")
+    if not secret or secret == "dev-only-change-me":
+        # لینک عکس کاربر بدون امضای واقعی هرگز ساخته نمی‌شود؛ خطا یعنی
+        # worker سراغ مدل جایگزین (Banana) می‌رود.
+        raise RuntimeError("provider input signing secret is not configured")
+    return str(secret).encode("utf-8")
+
+
+def make_provider_input_token(filename, ttl_seconds=600):
+    """توکن کوتاه‌عمر و امضاشده برای فایل موقت ورودی provider.
+
+    فقط نام فایل موقت داخل توکن است، نه مسیر کامل و نه شناسه کاربر.
+    routes همین توکن را بررسی و فایل را فقط از tempdir سرو می‌کند.
+    """
+    import base64
+    import hashlib
+    import hmac
+    import json
+    import time
+
+    payload = {"f": filename, "exp": int(time.time()) + int(ttl_seconds)}
+    body = base64.urlsafe_b64encode(
+        json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    ).decode("ascii").rstrip("=")
+    sig = hmac.new(
+        _provider_input_secret(), body.encode("ascii"), hashlib.sha256
+    ).hexdigest()
+    return f"{body}.{sig}"
+
+
+def verify_provider_input_token(token):
+    """نام فایل موقت معتبر را برمی‌گرداند؛ توکن خراب/منقضی None."""
+    import base64
+    import hashlib
+    import hmac
+    import json
+    import re
+    import time
+
+    try:
+        body, sig = str(token or "").split(".", 1)
+        expected = hmac.new(
+            _provider_input_secret(), body.encode("ascii"), hashlib.sha256
+        ).hexdigest()
+        if not hmac.compare_digest(sig, expected):
+            return None
+        padded = body + "=" * (-len(body) % 4)
+        payload = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")))
+        filename = payload.get("f") or ""
+        if int(payload.get("exp") or 0) < int(time.time()):
+            return None
+        if not re.fullmatch(
+            r"chehre-provider-input-[A-Za-z0-9_-]+\.jpg", filename
+        ):
+            return None
+        return filename
+    except Exception:
+        return None
+
+
+def _is_cheapestimagen(model_row):
+    if (model_row.provider_type or "") == "cheapestimagen":
+        return True
+    _, base_url, _ = _model_creds(model_row)
+    from urllib.parse import urlparse
+
+    return (urlparse(base_url).hostname or "") == "api.cheapestimagen.com"
+
+
+def _cheapestimagen(model_row, prompt, image_path=None, timeout=None):
+    """Cheapest Imagen: async JSON + polling.
+
+    آپلود multipart از سرور ایران قطع می‌شود، پس برای ویرایش یک کپی
+    کوچک‌شده (حداکثر ۱۰۲۴) در tempdir ساخته و فقط با لینک امضاشده و
+    کوتاه‌عمر به provider داده می‌شود؛ فایل بلافاصله بعد از پایان کار
+    حذف می‌شود و لینک اصلی/دائمی عکس کاربر هرگز ارسال نمی‌شود.
+    مهلت پیش‌فرض ۱۸۰ ثانیه است تا اگر این مدل هنگ کرد، fallback
+    Banana قبل از سقف ۲۵۰ ثانیه‌ای سویپر فرصت داشته باشد.
+    """
+    import os
+    import tempfile
+    import time
+    import uuid
+
+    api_key, base_url, model_name = _model_creds(model_row)
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+        "Idempotency-Key": uuid.uuid4().hex,
+    }
+    body = {
+        "model": model_name,
+        "prompt": prompt,
+        "size": "1024x1024",
+        "async": True,
+        "response_format": "url",
+    }
+    tmp_path = None
+    try:
+        if image_path:
+            raw = _resized_jpeg_bytes(image_path)
+            tmp = tempfile.NamedTemporaryFile(
+                delete=False,
+                prefix="chehre-provider-input-",
+                suffix=".jpg",
+            )
+            try:
+                tmp.write(raw)
+            finally:
+                tmp.close()
+            tmp_path = tmp.name
+            os.chmod(tmp_path, 0o600)
+            token = make_provider_input_token(os.path.basename(tmp_path))
+            public_base = _app_config_value(
+                "PUBLIC_BASE",
+                "APP_PUBLIC_BASE",
+                "https://chehre.inourai.ir",
+            ).rstrip("/")
+            if not public_base.startswith("https://"):
+                public_base = "https://chehre.inourai.ir"
+            body["images"] = [
+                {"image_url": f"{public_base}/api/v1/provider-input/{token}"}
+            ]
+            path = "/images/edits"
+        else:
+            path = "/images/generations"
+
+        deadline = time.time() + min(int(timeout or 180), 180)
+        resp = requests.post(
+            f"{base_url}{path}", headers=headers, json=body, timeout=60
+        )
+        if resp.status_code >= 400:
+            raise RuntimeError(
+                f"provider http {resp.status_code}: {resp.text[:500]}"
+            )
+        payload = resp.json()
+        # اگر provider برخلاف async نتیجه را همان‌جا داد، همان را بگیر.
+        if payload.get("data"):
+            item = (payload.get("data") or [{}])[0]
+            if item.get("url"):
+                return {"url": item["url"]}
+        task_id = payload.get("id")
+        if not task_id:
+            raise RuntimeError("unexpected cheapestimagen response")
+
+        while time.time() < deadline:
+            time.sleep(3)
+            r = requests.get(
+                f"{base_url}/images/tasks/{task_id}",
+                headers={"Authorization": f"Bearer {api_key}"},
+                timeout=30,
+            )
+            if r.status_code >= 400:
+                raise RuntimeError(
+                    f"provider http {r.status_code}: {r.text[:500]}"
+                )
+            task = r.json()
+            status = task.get("status")
+            if status == "succeeded":
+                result = task.get("result") or {}
+                item = (result.get("data") or [{}])[0]
+                if item.get("url"):
+                    return {"url": item["url"]}
+                raise RuntimeError("unexpected cheapestimagen result")
+            if status == "failed":
+                error = task.get("error") or {}
+                if isinstance(error, dict):
+                    message = error.get("message") or error.get("code") or error
+                else:
+                    message = error
+                raise RuntimeError(f"cheapestimagen failed: {message}"[:500])
+        raise RuntimeError("cheapestimagen timeout")
+    finally:
+        if tmp_path:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+
 def edit_image(model_row, image_path, prompt, timeout=None):
     """سلفی + پرامپت مخفی دنیا → تصویر سبک‌دار.
 
@@ -260,6 +457,10 @@ def edit_image(model_row, image_path, prompt, timeout=None):
     می‌روند؛ Cloudflare (provider_type=cloudflare_workers_ai) از
     Workers AI؛ بقیه (openai_compat) از /images/edits مثل قبل.
     """
+    if _is_cheapestimagen(model_row):
+        return _cheapestimagen(
+            model_row, prompt, image_path=image_path, timeout=timeout
+        )
     if (model_row.provider_type or "") == "bananaai":
         return _banana(model_row, prompt, image_path=image_path, timeout=timeout)
     if (model_row.provider_type or "") == "cloudflare_workers_ai":
@@ -291,6 +492,8 @@ def generate_image(model_row, prompt, timeout=None):
     (مدل‌هایش edit-only) و خطا می‌دهد.
     """
     ptype = model_row.provider_type or ""
+    if _is_cheapestimagen(model_row):
+        return _cheapestimagen(model_row, prompt, timeout=timeout)
     if ptype == "bananaai":
         return _banana(model_row, prompt, timeout=timeout)
     if ptype == "chat_image_edit_gemini":

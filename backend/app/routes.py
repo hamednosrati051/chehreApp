@@ -9,7 +9,7 @@ import uuid
 from functools import wraps
 
 import jwt
-from flask import Blueprint, current_app, g, jsonify, request
+from flask import Blueprint, current_app, g, jsonify, request, send_file
 from sqlalchemy import exists, func, or_
 from sqlalchemy.exc import IntegrityError
 from werkzeug.security import check_password_hash, generate_password_hash
@@ -62,6 +62,32 @@ gallery_bp = Blueprint("gallery", __name__)
 uploads_bp = Blueprint("uploads", __name__)
 tickets_bp = Blueprint("tickets", __name__)
 admin_bp = Blueprint("admin", __name__)
+
+
+@content_bp.get("/provider-input/<token>")
+def provider_input(token):
+    """سرو فایل موقت ورودی provider فقط با توکن امضاشده و کوتاه‌عمر.
+
+    این endpoint عمومی است چون provider خارجی باید عکس مرجع را بگیرد،
+    اما بدون توکن معتبر هیچ فایلی نمی‌دهد؛ فقط فایل‌های موقتی با پیشوند
+    مشخص داخل tempdir سرو می‌شوند و worker بعد از پایان کار حذفشان
+    می‌کند. لینک دائمی عکس کاربر هرگز از اینجا داده نمی‌شود.
+    """
+    import tempfile
+
+    from .services.image import verify_provider_input_token
+
+    filename = verify_provider_input_token(token)
+    if not filename:
+        return jsonify({"error": "not found"}), 404
+    temp_dir = os.path.realpath(tempfile.gettempdir())
+    path = os.path.realpath(os.path.join(temp_dir, filename))
+    if os.path.commonpath([path, temp_dir]) != temp_dir or not os.path.isfile(path):
+        return jsonify({"error": "not found"}), 404
+    response = send_file(path, mimetype="image/jpeg", max_age=0)
+    response.headers["Cache-Control"] = "no-store, private"
+    response.headers["X-Robots-Tag"] = "noindex, nofollow"
+    return response
 
 OTP_TTL_MINUTES = 2
 OTP_MAX_PER_HOUR = 5
