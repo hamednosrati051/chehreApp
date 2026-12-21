@@ -263,6 +263,9 @@
       <input id="m-cap3" type="number" placeholder="max_history_messages">
       <input id="m-cap4" type="number" placeholder="max_history_tokens">
       <input id="m-base" placeholder="base_url (مثلا https://api.avalai.ir/v1)" class="full">
+      <label class="full">آدرس پروکسی دانلود خروجی این مدل (اختیاری — خالی = دانلود مستقیم):
+        <input id="m-proxy" placeholder="proxy_url (مثلا https://proxy.inourai.ir/proxy.php)" class="full" dir="ltr">
+      </label>
       <input id="m-key" type="password" placeholder="کلید (خالی = بدون تغییر)" class="full">
       <label><input id="m-act" type="checkbox" checked> فعال</label>
       <span><button>ذخیره مدل</button> <button type="button" class="gold" onclick="resetModelForm()">فرم جدید</button></span>
@@ -911,11 +914,12 @@ async function saveModelRoles(e){ e.preventDefault(); try {
   setMsg('مدل اصلی، مدل پولی دوم، مدل‌های هدیه و مدل‌های بهبود پرامپت ذخیره شد.', true); loadModels();
 } catch(err){ setMsg(err.message); } }
 async function delModel(id){ if(!confirm('مدل ' + id + ' حذف شود؟')) return; try { await api('/admin/models/' + id, 'DELETE'); setMsg('مدل حذف شد.', true); loadModels(); } catch(err){ setMsg(err.message); } }
-function editModel(m){ editingModel = m.id; $('m-name').value = m.name; $('m-slug').value = m.slug || ''; $('m-provider').value = m.provider; $('m-ptype').value = m.provider_type || 'openai_compat'; $('m-pname').value = m.provider_model_name || ''; $('m-cap').value = m.capability; $('m-pricing').value = m.pricing_type || 'image_count'; $('m-tok').value = m.tokenizer_encoding || ''; $('m-desc').value = m.description || ''; $('m-cap1').value = m.default_max_output_tokens ?? ''; $('m-cap2').value = m.max_prompt_chars ?? ''; $('m-cap3').value = m.max_history_messages ?? ''; $('m-cap4').value = m.max_history_tokens ?? ''; $('m-base').value = m.base_url || ''; $('m-key').value = ''; $('m-act').checked = m.is_active; window.scrollTo(0, 0); }
-function resetModelForm(){ editingModel = null; ['m-name','m-slug','m-provider','m-pname','m-tok','m-desc','m-cap1','m-cap2','m-cap3','m-cap4','m-base','m-key'].forEach(i => $(i).value = ''); $('m-ptype').value = 'openai_compat'; $('m-cap').value = 'generate_image'; $('m-pricing').value = 'image_count'; $('m-act').checked = true; }
+function editModel(m){ editingModel = m.id; $('m-name').value = m.name; $('m-slug').value = m.slug || ''; $('m-provider').value = m.provider; $('m-ptype').value = m.provider_type || 'openai_compat'; $('m-pname').value = m.provider_model_name || ''; $('m-cap').value = m.capability; $('m-pricing').value = m.pricing_type || 'image_count'; $('m-tok').value = m.tokenizer_encoding || ''; $('m-desc').value = m.description || ''; $('m-cap1').value = m.default_max_output_tokens ?? ''; $('m-cap2').value = m.max_prompt_chars ?? ''; $('m-cap3').value = m.max_history_messages ?? ''; $('m-cap4').value = m.max_history_tokens ?? ''; $('m-base').value = m.base_url || ''; $('m-proxy').value = m.proxy_url || ''; $('m-key').value = ''; $('m-act').checked = m.is_active; window.scrollTo(0, 0); }
+function resetModelForm(){ editingModel = null; ['m-name','m-slug','m-provider','m-pname','m-tok','m-desc','m-cap1','m-cap2','m-cap3','m-cap4','m-base','m-proxy','m-key'].forEach(i => $(i).value = ''); $('m-ptype').value = 'openai_compat'; $('m-cap').value = 'generate_image'; $('m-pricing').value = 'image_count'; $('m-act').checked = true; }
 function _numOrNull(id){ const v = $(id).value.trim(); return v === '' ? null : +v; }
 async function saveModel(e){ e.preventDefault(); const body = {name: $('m-name').value.trim(), slug: $('m-slug').value.trim() || null, provider: $('m-provider').value.trim(), provider_type: $('m-ptype').value, provider_model_name: $('m-pname').value.trim(), capability: $('m-cap').value, pricing_type: $('m-pricing').value, tokenizer_encoding: $('m-tok').value.trim() || null, description: $('m-desc').value.trim() || null, default_max_output_tokens: _numOrNull('m-cap1'), max_prompt_chars: _numOrNull('m-cap2'), max_history_messages: _numOrNull('m-cap3'), max_history_tokens: _numOrNull('m-cap4'), is_active: $('m-act').checked};
   const base = $('m-base').value.trim(), k = $('m-key').value.trim();
+  body.proxy_url = $('m-proxy').value.trim();
   if(base) body.base_url = base; if(k) body.api_key = k;
   try { editingModel ? await api('/admin/models/' + editingModel, 'PATCH', body) : await api('/admin/models', 'POST', body);
     setMsg('مدل ذخیره شد.', true); resetModelForm(); loadModels(); } catch(err){ setMsg(err.message); } }

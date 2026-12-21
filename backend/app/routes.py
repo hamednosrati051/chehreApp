@@ -2686,6 +2686,8 @@ def _model_public(m):
         "provider_model_name": m.provider_model_name,
         # base_url مثل نورا از __provider__ می‌آید؛ ستون fallback است.
         "base_url": prov.get("base_url") or m.base_url,
+        # پروکسی دانلود خروجیِ همین مدل (اختیاری؛ خالی = دانلود مستقیم).
+        "proxy_url": prov.get("proxy_url") or "",
         "capability": m.capability,
         "pricing_type": m.pricing_type,
         "tokenizer_encoding": m.tokenizer_encoding,
@@ -2710,11 +2712,13 @@ def _extract_provider_creds(config_json):
     return (creds.get("base_url") or "", creds.get("api_key") or "")
 
 
-def _store_provider_creds(config_json, base_url, api_key):
+def _store_provider_creds(config_json, base_url, api_key, proxy_url=None):
     """Merge form-provided credentials into config_json (write path only).
 
     The reserved __provider__ key can only be written through the dedicated
-    base_url/api_key fields, never via raw config_json (Nourai's rule).
+    base_url/api_key/proxy_url fields, never via raw config_json
+    (Nourai's rule). proxy_url=None یعنی دست‌نخورده بماند؛ رشته‌ی خالی
+    یعنی پروکسی این مدل پاک شود (دانلود مستقیم).
     """
     cfg = dict(config_json or {})
     creds = dict(cfg.get(_PROVIDER_CREDS_KEY) or {})
@@ -2722,8 +2726,20 @@ def _store_provider_creds(config_json, base_url, api_key):
         creds["base_url"] = base_url
     if api_key:
         creds["api_key"] = api_key
+    if proxy_url is not None:
+        creds["proxy_url"] = proxy_url
     cfg[_PROVIDER_CREDS_KEY] = creds
     return cfg
+
+
+def _valid_proxy_url(value):
+    """پروکسی دانلود فقط https با هاست واقعی؛ خالی یعنی بدون پروکسی."""
+    if not value:
+        return True
+    from urllib.parse import urlparse
+
+    parsed = urlparse(str(value).strip())
+    return parsed.scheme == "https" and bool(parsed.hostname)
 
 
 def _slugify(text):
@@ -2942,9 +2958,20 @@ def admin_update_model(model_id):
         cfg = dict(m.config_json or {})
         cfg.update(incoming)
         m.config_json = cfg
-    if body.get("base_url") is not None or body.get("api_key"):
+    if "proxy_url" in body and not _valid_proxy_url(body.get("proxy_url")):
+        return jsonify({"error": "proxy_url must be an https url"}), 400
+    if (
+        body.get("base_url") is not None
+        or body.get("api_key")
+        or "proxy_url" in body
+    ):
         m.config_json = _store_provider_creds(
-            m.config_json, body.get("base_url"), body.get("api_key")
+            m.config_json,
+            body.get("base_url"),
+            body.get("api_key"),
+            (body.get("proxy_url") or "").strip()
+            if "proxy_url" in body
+            else None,
         )
         if body.get("base_url") is not None:
             m.base_url = body["base_url"]
@@ -5410,6 +5437,8 @@ def admin_create_model():
         return jsonify({"error": "text models must use cloudflare_text or groq_text"}), 400
     if body.get("kind") not in (None, "image"):
         return jsonify({"error": "app models are image-only"}), 400
+    if "proxy_url" in body and not _valid_proxy_url(body.get("proxy_url")):
+        return jsonify({"error": "proxy_url must be an https url"}), 400
     slug = (body.get("slug") or "").strip() or _slugify(body["name"])
     if AppModel.query.filter_by(slug=slug).first():
         return jsonify({"error": "slug exists"}), 409
@@ -5422,7 +5451,12 @@ def admin_create_model():
         provider_model_name=body.get("provider_model_name") or body["name"],
         base_url=body.get("base_url"),
         config_json=_store_provider_creds(
-            None, body.get("base_url"), body.get("api_key")
+            None,
+            body.get("base_url"),
+            body.get("api_key"),
+            (body.get("proxy_url") or "").strip()
+            if "proxy_url" in body
+            else None,
         ),
         capability=body["capability"],
         pricing_type=body.get("pricing_type", "image_count"),

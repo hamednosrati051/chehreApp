@@ -339,7 +339,38 @@ def _is_cheapestimagen(model_row):
     return (urlparse(base_url).hostname or "") == "api.cheapestimagen.com"
 
 
-def _download_provider_output(url):
+def _model_proxy_url(model_row):
+    """آدرس پروکسی دانلود خروجیِ همین مدل (تنظیم ادمین، روی خود مدل).
+
+    خالی یعنی دانلود مستقیم مثل قبل؛ هیچ آدرسی در کد هاردکد نیست.
+    """
+    cfg = model_row.config_json or {}
+    prov = cfg.get("__provider__") or {}
+    return str(prov.get("proxy_url") or "").strip()
+
+
+def _proxied_output_url(url, proxy_url):
+    """اگر برای مدل پروکسی تنظیم شده، آدرس دانلود را از آن مسیر بساز.
+
+    فقط خروجی‌های img.cheapestimagen.com پروکسی می‌شوند و فقط مسیر
+    عکس به پروکسی داده می‌شود (proxy.php?path=/g/<id>/0.jpg)؛ هر
+    آدرس دیگری مستقیم دانلود می‌شود.
+    """
+    if not proxy_url:
+        return url
+    from urllib.parse import quote, urlparse
+
+    parsed = urlparse(url)
+    if (parsed.hostname or "") != "img.cheapestimagen.com":
+        return url
+    proxy = urlparse(proxy_url)
+    if proxy.scheme != "https" or not proxy.hostname:
+        raise RuntimeError("cheapestimagen proxy_url is not a valid https url")
+    sep = "&" if "?" in proxy_url else "?"
+    return f"{proxy_url}{sep}path={quote(parsed.path, safe='/')}"
+
+
+def _download_provider_output(url, proxy_url=""):
     """خروجی provider را همین‌جا دانلود و b64 برمی‌گرداند.
 
     دانلود عمومی worker فقط ۳۰ ثانیه مهلت دارد و CDN این provider از
@@ -349,8 +380,9 @@ def _download_provider_output(url):
     """
     import base64
 
+    download_url = _proxied_output_url(url, proxy_url)
     try:
-        with requests.get(url, stream=True, timeout=(10, 60)) as resp:
+        with requests.get(download_url, stream=True, timeout=(10, 60)) as resp:
             if resp.status_code >= 400:
                 raise RuntimeError(
                     f"cheapestimagen output http {resp.status_code}"
@@ -451,7 +483,9 @@ def _cheapestimagen(model_row, prompt, image_path=None, timeout=None):
         if payload.get("data"):
             item = (payload.get("data") or [{}])[0]
             if item.get("url"):
-                return _download_provider_output(item["url"])
+                return _download_provider_output(
+                    item["url"], _model_proxy_url(model_row)
+                )
         task_id = payload.get("id")
         if not task_id:
             raise RuntimeError("unexpected cheapestimagen response")
@@ -473,7 +507,9 @@ def _cheapestimagen(model_row, prompt, image_path=None, timeout=None):
                 result = task.get("result") or {}
                 item = (result.get("data") or [{}])[0]
                 if item.get("url"):
-                    return _download_provider_output(item["url"])
+                    return _download_provider_output(
+                        item["url"], _model_proxy_url(model_row)
+                    )
                 raise RuntimeError("unexpected cheapestimagen result")
             if status == "failed":
                 error = task.get("error") or {}
