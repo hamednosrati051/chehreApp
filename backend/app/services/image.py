@@ -339,6 +339,42 @@ def _is_cheapestimagen(model_row):
     return (urlparse(base_url).hostname or "") == "api.cheapestimagen.com"
 
 
+def _download_provider_output(url):
+    """خروجی provider را همین‌جا دانلود و b64 برمی‌گرداند.
+
+    دانلود عمومی worker فقط ۳۰ ثانیه مهلت دارد و CDN این provider از
+    سرور ایران کند است؛ دانلود این‌جا مهلت خواندن ۶۰ ثانیه‌ای دارد و
+    شکستش خطا می‌دهد تا worker سراغ fallback Banana برود، به‌جای
+    اینکه نسل بعد از موفقیت provider در دانلود خروجی بمیرد.
+    """
+    import base64
+
+    try:
+        with requests.get(url, stream=True, timeout=(10, 60)) as resp:
+            if resp.status_code >= 400:
+                raise RuntimeError(
+                    f"cheapestimagen output http {resp.status_code}"
+                )
+            chunks = []
+            total = 0
+            for chunk in resp.iter_content(chunk_size=65536):
+                if not chunk:
+                    continue
+                total += len(chunk)
+                if total > 20 * 1024 * 1024:
+                    raise RuntimeError("cheapestimagen output too large")
+                chunks.append(chunk)
+    except RuntimeError:
+        raise
+    except Exception as exc:
+        raise RuntimeError(
+            f"cheapestimagen output download failed: {exc}"
+        ) from exc
+    if not chunks:
+        raise RuntimeError("cheapestimagen output download failed: empty")
+    return {"b64_json": base64.b64encode(b"".join(chunks)).decode("ascii")}
+
+
 def _cheapestimagen(model_row, prompt, image_path=None, timeout=None):
     """Cheapest Imagen: async JSON + polling.
 
@@ -346,7 +382,7 @@ def _cheapestimagen(model_row, prompt, image_path=None, timeout=None):
     کوچک‌شده (حداکثر ۱۰۲۴) در tempdir ساخته و فقط با لینک امضاشده و
     کوتاه‌عمر به provider داده می‌شود؛ فایل بلافاصله بعد از پایان کار
     حذف می‌شود و لینک اصلی/دائمی عکس کاربر هرگز ارسال نمی‌شود.
-    مهلت پیش‌فرض ۱۸۰ ثانیه است تا اگر این مدل هنگ کرد، fallback
+    مهلت تسک ۱۵۰ ثانیه است تا اگر این مدل هنگ کرد، fallback
     Banana قبل از سقف ۲۵۰ ثانیه‌ای سویپر فرصت داشته باشد.
     """
     import os
@@ -364,6 +400,11 @@ def _cheapestimagen(model_row, prompt, image_path=None, timeout=None):
         "model": model_name,
         "prompt": prompt,
         "size": "1024x1024",
+        # PNG خروجی چند مگابایت است و CDN provider از سرور ایران کند
+        # دانلود می‌شود (تست ۲۰۲۶-۱۲-۲۱: timeout و شکست نسل)؛ JPEG
+        # فشرده همان کیفیت بصری را با حجم بسیار کمتر می‌دهد.
+        "output_format": "jpeg",
+        "output_compression": 85,
         "async": True,
         "response_format": "url",
     }
@@ -397,7 +438,7 @@ def _cheapestimagen(model_row, prompt, image_path=None, timeout=None):
         else:
             path = "/images/generations"
 
-        deadline = time.time() + min(int(timeout or 180), 180)
+        deadline = time.time() + min(int(timeout or 150), 150)
         resp = requests.post(
             f"{base_url}{path}", headers=headers, json=body, timeout=60
         )
@@ -410,7 +451,7 @@ def _cheapestimagen(model_row, prompt, image_path=None, timeout=None):
         if payload.get("data"):
             item = (payload.get("data") or [{}])[0]
             if item.get("url"):
-                return {"url": item["url"]}
+                return _download_provider_output(item["url"])
         task_id = payload.get("id")
         if not task_id:
             raise RuntimeError("unexpected cheapestimagen response")
@@ -432,7 +473,7 @@ def _cheapestimagen(model_row, prompt, image_path=None, timeout=None):
                 result = task.get("result") or {}
                 item = (result.get("data") or [{}])[0]
                 if item.get("url"):
-                    return {"url": item["url"]}
+                    return _download_provider_output(item["url"])
                 raise RuntimeError("unexpected cheapestimagen result")
             if status == "failed":
                 error = task.get("error") or {}
