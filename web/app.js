@@ -585,10 +585,8 @@ async function renderProfile() {
     </button>`).join("")}
     <button class="cta" id="pay-btn" onclick="payZibal()">پرداخت با زیبال</button>
     <div class="rows">
-      <button onclick="go('mine')">تصاویر من <span>‹</span></button>
       <button onclick="openHistory()">تاریخچه خرید <span>‹</span></button>
-      <button onclick="openCustom()">✦ عکس سفارشی <span>‹</span></button>
-      <button onclick="logout()">خروج از حساب <span>‹</span></button>
+      <button class="logout" onclick="logout()">خروج از حساب <span>‹</span></button>
     </div>
     ${promoBanner()}
     ${iosGuide()}`;
@@ -601,7 +599,7 @@ async function payZibal() {
   try {
     /* fallback=true: مسیر فعلی بک‌اند برای پرداخت زیبال وقتی پرچم
        مستقیم پک خاموش است ولی دکمه جایگزین روشن است. */
-    const r = await api("/coins/purchases/zibal", { method: "POST", json: { pack_id: state.selectedPack, fallback: true } });
+    const r = await api("/coins/purchases/zibal", { method: "POST", json: { pack_id: state.selectedPack, fallback: true, source: "web" } });
     if (!/^https:\/\//.test(String(r.payment_url || ""))) throw new Error("bad payment url");
     localStorage.setItem("chehre_pending_purchase", String(r.purchase_id));
     location.href = r.payment_url;

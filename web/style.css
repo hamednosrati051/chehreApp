@@ -88,10 +88,12 @@ img{display:block}
 .pack .orig{color:#94A3B8;text-decoration:line-through;font-size:12.5px;display:block;text-align:left}
 .radio{width:22px;height:22px;border-radius:50%;border:2px solid #CBD5E1;flex:none}
 .pack.on .radio{border-color:var(--blue);background:radial-gradient(circle,var(--blue) 0 6px,#fff 7px)}
-.rows{margin-top:14px;background:#fff;border-radius:18px;overflow:hidden}
-.rows button,.rows a{display:flex;justify-content:space-between;align-items:center;width:100%;padding:13px 16px;font-weight:700;font-size:15.5px;border-bottom:1px solid #EEF2F8;text-decoration:none;color:var(--ink);text-align:right}
+.rows{margin-top:14px;background:#E1EAF6;border:1px solid #C3D2E8;border-radius:18px;overflow:hidden}
+.rows button,.rows a{display:flex;justify-content:space-between;align-items:center;width:100%;padding:13px 16px;font-weight:700;font-size:15.5px;border-bottom:1px solid #C3D2E8;text-decoration:none;color:var(--ink);text-align:right}
 .rows>*:last-child{border-bottom:none}
-.rows span{color:#CBD5E1}
+.rows span{color:#8FA6C4}
+.rows button.logout{background:#D92D20;color:#fff}
+.rows button.logout span{color:#fff}
 .empty{text-align:center;color:var(--mut);padding:56px 20px;line-height:2}
 .empty .big{font-size:44px}
 .loading{text-align:center;color:var(--mut);padding:44px 0;font-weight:700}

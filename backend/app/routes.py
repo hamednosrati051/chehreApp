@@ -2125,11 +2125,23 @@ def _zibal_go_url(track_id):
     return "{}/api/v1/coins/purchases/zibal/go/{}".format(base, track_id)
 
 
-def _zibal_result_page(title, message, ok, footer):
+def _zibal_result_page(title, message, ok, footer, source=None):
     """صفحه‌ی نتیجه‌ی پرداخت زیبال (G1): کاربر در مرورگر خارجی پرداخت
     می‌کند و اینجا نتیجه را می‌بیند؛ برگشت به اپ دستی است و اپ موقع
-    برگشت، وضعیت را از سرور می‌خواند (recheck)."""
+    برگشت، وضعیت را از سرور می‌خواند (recheck). فقط پرداخت نسخه‌ی وب
+    (source="web") دکمه‌ی برگشت به سایت می‌گیرد؛ صفحه‌ی اپ دقیقاً
+    مثل قبل می‌ماند."""
     color = "#1a7f37" if ok else "#b42318"
+    button = ""
+    if source == "web":
+        button = (
+            '<p style="margin-top:28px">'
+            '<a href="https://chehre.inourai.ir/" '
+            'style="display:inline-block;background:#1a7f37;color:#fff;'
+            'text-decoration:none;font-size:17px;font-weight:bold;'
+            'padding:14px 34px;border-radius:999px">'
+            "برگشت به چهره‌ساز</a></p>"
+        )
     return (
         '<!doctype html><html lang="fa" dir="rtl"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
@@ -2138,8 +2150,9 @@ def _zibal_result_page(title, message, ok, footer):
         '<h1 style="color:{c};font-size:22px">{t}</h1>'
         '<p style="font-size:16px;line-height:2">{m}</p>'
         '<p style="font-size:14px;color:#666;line-height:2">{f}</p>'
+        "{b}"
         "</body></html>"
-    ).format(t=title, m=message, c=color, f=footer)
+    ).format(t=title, m=message, c=color, f=footer, b=button)
 
 
 @coins_bp.post("/coins/purchases/zibal")
@@ -2168,6 +2181,9 @@ def zibal_create_purchase():
     if not pack or not pack.is_active:
         return jsonify({"error": "pack not found"}), 404
     is_fallback = bool(body.get("fallback", False))
+    # فقط نسخه‌ی وب source="web" می‌فرستد تا صفحه‌ی نتیجه دکمه‌ی
+    # برگشت به سایت بگیرد؛ اپ چیزی نمی‌فرستد و NULL می‌ماند.
+    purchase_source = "web" if body.get("source") == "web" else None
     # v19 مایکت: شاخه‌ی جدا — وقتی درخواست از نسخه‌ی مایکت است، فقط
     # پرچم‌های مایکت (myket_zibal_enabled / show_fallback_button_myket)
     # خوانده می‌شوند و چکِ بازار اجرا نمی‌شود؛ وگرنه دقیقاً همان چکِ
@@ -2198,6 +2214,9 @@ def zibal_create_purchase():
         .first()
     )
     if existing is not None:
+        if existing.source != purchase_source:
+            existing.source = purchase_source
+            db.session.commit()
         return jsonify(
             {
                 "purchase_id": existing.id,
@@ -2211,6 +2230,7 @@ def zibal_create_purchase():
         amount_irr=pack.price_toman * 10,
         status="pending",
         gateway="zibal",
+        source=purchase_source,
     )
     db.session.add(purchase)
     db.session.commit()
@@ -2301,7 +2321,12 @@ def zibal_callback():
             "پرداخت موفق شد",
             "سکه‌های شما شارژ شد.",
             True,
-            "به اپ چهره‌ساز برگردید؛ سکه‌ها همان‌جا به حساب شما اضافه شده است.",
+            (
+                "سکه‌ها به حساب شما اضافه شده است."
+                if purchase.source == "web"
+                else "به اپ چهره‌ساز برگردید؛ سکه‌ها همان‌جا به حساب شما اضافه شده است."
+            ),
+            source=purchase.source,
         )
     # خرید failed هم وریفای می‌شود (فیکس باگ ۷۵۴): اگر پرداخت واقعاً
     # انجام شده باشد، همین کالبک آن را تسویه می‌کند.
@@ -2314,9 +2339,18 @@ def zibal_callback():
         )
         return _zibal_result_page(
             "وضعیت پرداخت نامشخص",
-            "درگاه پرداخت در دسترس نیست؛ وضعیت را در اپ بررسی کنید.",
+            (
+                "درگاه پرداخت در دسترس نیست؛ وضعیت را در نسخه‌ی وب بررسی کنید."
+                if purchase.source == "web"
+                else "درگاه پرداخت در دسترس نیست؛ وضعیت را در اپ بررسی کنید."
+            ),
             False,
-            "وضعیت پرداخت را در اپ بررسی کنید.",
+            (
+                "وضعیت پرداخت را در نسخه‌ی وب بررسی کنید."
+                if purchase.source == "web"
+                else "وضعیت پرداخت را در اپ بررسی کنید."
+            ),
+            source=purchase.source,
         )
     except zibal_svc.ZibalError as exc:
         _log_verify_attempt(
@@ -2325,9 +2359,18 @@ def zibal_callback():
         )
         return _zibal_result_page(
             "وضعیت پرداخت نامشخص",
-            "نتیجه‌ی پرداخت مشخص نشد؛ وضعیت را در اپ بررسی کنید.",
+            (
+                "نتیجه‌ی پرداخت مشخص نشد؛ وضعیت را در نسخه‌ی وب بررسی کنید."
+                if purchase.source == "web"
+                else "نتیجه‌ی پرداخت مشخص نشد؛ وضعیت را در اپ بررسی کنید."
+            ),
             False,
-            "وضعیت پرداخت را در اپ بررسی کنید.",
+            (
+                "وضعیت پرداخت را در نسخه‌ی وب بررسی کنید."
+                if purchase.source == "web"
+                else "وضعیت پرداخت را در اپ بررسی کنید."
+            ),
+            source=purchase.source,
         )
     if result["paid"]:
         user = AppUser.query.get(purchase.user_id)
@@ -2341,7 +2384,12 @@ def zibal_callback():
             "پرداخت موفق شد",
             "سکه‌های شما شارژ شد.",
             True,
-            "به اپ چهره‌ساز برگردید؛ سکه‌ها همان‌جا به حساب شما اضافه شده است.",
+            (
+                "سکه‌ها به حساب شما اضافه شده است."
+                if purchase.source == "web"
+                else "به اپ چهره‌ساز برگردید؛ سکه‌ها همان‌جا به حساب شما اضافه شده است."
+            ),
+            source=purchase.source,
         )
     if _zibal_purchase_is_fresh(purchase):
         # خرید تازه است و پرداخت ممکن است هنوز در حال تسویه باشد؛
@@ -2352,9 +2400,18 @@ def zibal_callback():
         )
         return _zibal_result_page(
             "وضعیت پرداخت نامشخص",
-            "نتیجه‌ی پرداخت مشخص نشد؛ وضعیت را در اپ بررسی کنید.",
+            (
+                "نتیجه‌ی پرداخت مشخص نشد؛ وضعیت را در نسخه‌ی وب بررسی کنید."
+                if purchase.source == "web"
+                else "نتیجه‌ی پرداخت مشخص نشد؛ وضعیت را در اپ بررسی کنید."
+            ),
             False,
-            "وضعیت پرداخت را در اپ بررسی کنید.",
+            (
+                "وضعیت پرداخت را در نسخه‌ی وب بررسی کنید."
+                if purchase.source == "web"
+                else "وضعیت پرداخت را در اپ بررسی کنید."
+            ),
+            source=purchase.source,
         )
     purchase.status = "failed"
     db.session.commit()
@@ -2367,6 +2424,7 @@ def zibal_callback():
         "پرداخت کامل نشد.",
         False,
         "پولی از حساب شما کم نشده است.",
+        source=purchase.source,
     )
 
 
