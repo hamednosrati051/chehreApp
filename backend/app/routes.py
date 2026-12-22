@@ -3999,13 +3999,14 @@ def admin_list_generations():
         )
         .all()
     }
-    # در نگارخانه رفته یا نه — یک پرس‌وجوی IN برای کل صفحه.
-    gallery_ids = {
-        row[0]
-        for row in db.session.query(AppGallery.generation_id)
+    # در نگارخانه رفته یا نه و وضعیتش — یک پرس‌وجوی IN برای کل صفحه.
+    gallery_status = {
+        row[0]: row[1]
+        for row in db.session.query(AppGallery.generation_id, AppGallery.status)
         .filter(AppGallery.generation_id.in_([r.id for r in rows]))
         .all()
     }
+    gallery_ids = set(gallery_status)
     out = []
     for r in rows:
         out.append(
@@ -4021,11 +4022,48 @@ def admin_list_generations():
                 "coin_cost": r.coin_cost,
                 "is_free": r.id not in spent_ids,
                 "in_gallery": r.id in gallery_ids,
+                "gallery_status": gallery_status.get(r.id),
                 "output_url": r.output_url,
                 "created_at": r.created_at.isoformat() if r.created_at else None,
             }
         )
     return jsonify({"items": out, **meta})
+
+
+@admin_bp.post("/admin/generations/<int:gen_id>/gallery")
+@require_admin
+def admin_send_generation_to_gallery(gen_id):
+    """ارسال مستقیم یک تولید به نگارخانه عمومی از تب «همه‌ی تولیدها».
+
+    چون خود ادمین انتخاب کرده، عکس مستقیم تأییدشده منتشر می‌شود.
+    اگر ردیف گالری از قبل هست (در انتظار/ردشده) همان ردیف تأیید
+    می‌شود و تکراری ساخته نمی‌شود؛ اگر تأییدشده است duplicate برمی‌گردد.
+    فایل عکس دست نمی‌خورد."""
+    gen = AppGeneration.query.get(gen_id)
+    if not gen:
+        return jsonify({"error": "not found"}), 404
+    if gen.kind != "image" or gen.status != "done" or not gen.output_url:
+        return jsonify({"error": "generation not publishable"}), 400
+    row = AppGallery.query.filter_by(generation_id=gen.id).first()
+    if row and row.status == "approved":
+        return jsonify(
+            {"id": row.id, "status": row.status, "duplicate": True}
+        )
+    if not row:
+        row = AppGallery(
+            user_id=gen.user_id,
+            generation_id=gen.id,
+            image_url=gen.output_url,
+            status="approved",
+        )
+        db.session.add(row)
+    row.status = "approved"
+    row.published_in_app = True
+    row.reviewed_by_admin_id = _current_admin_id()
+    row.reviewed_at = datetime.datetime.utcnow()
+    row.rejection_reason = None
+    db.session.commit()
+    return jsonify({"id": row.id, "status": row.status, "duplicate": False})
 
 
 @admin_bp.delete("/admin/generations/<int:gen_id>/output")
