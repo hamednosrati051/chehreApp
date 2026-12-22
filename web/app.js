@@ -7,7 +7,12 @@ const MYKET_URL = "https://myket.ir/app/ir.inourai.newapp";
 const $ = (s, r) => (r || document).querySelector(s);
 const view = $("#view");
 const fa = n => Number(n || 0).toLocaleString("fa-IR");
-const imgUrl = u => String(u||"").replace(/^https:\/\/chehre\.inourai\.ir/, "");
+/* فقط آدرس https یا مسیر نسبی؛ javascript:/data: از API رد می‌شود. */
+const safeUrl = u => {
+  const s = String(u || "").trim();
+  return /^(https:\/\/|\/(?!\/))/.test(s) ? s : "";
+};
+const imgUrl = u => safeUrl(String(u || "").replace(/^https:\/\/chehre\.inourai\.ir/, ""));
 const faDigits = s => String(s || "").replace(/[۰-۹]/g, d => "۰۱۲۳۴۵۶۷۸۹".indexOf(d)).replace(/[٠-٩]/g, d => "٠١٢٣٤٥٦٧٨٩".indexOf(d));
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 
@@ -69,7 +74,7 @@ function promoBanner() {
 function nouraPromo() {
   const s = state.settings;
   if (String(s.slot1_ad1_enabled) !== "1" || !s.slot1_ad1_title) return "";
-  const link = s.slot1_ad1_site_url || "https://inourai.ir";
+  const link = safeUrl(s.slot1_ad1_site_url) || "https://inourai.ir";
   return `<a class="nourapromo" href="${esc(link)}" target="_blank" rel="noopener">
     ${s.slot1_ad1_icon_url ? `<img src="${esc(imgUrl(s.slot1_ad1_icon_url))}" alt="">` : ""}
     <div><b>${esc(s.slot1_ad1_title)}</b><p>${esc(s.slot1_ad1_body || "")}</p></div></a>`;
@@ -337,12 +342,13 @@ async function renderMine() {
   try {
     const items = await api("/generations/mine");
     const done = items.filter(g => g.status === "done" && g.output_url);
+    state.mineItems = done;
     const busy = items.filter(g => g.status !== "done" && g.status !== "failed");
     view.innerHTML = `${header()}
       <div class="sec"><b>تصاویر من</b><button onclick="openCustom()">✦ عکس سفارشی</button></div>
       ${busy.length ? `<div class="iosguide">⏳ ${fa(busy.length)} عکس در حال ساخت است؛ کمی بعد این صفحه را تازه کن.</div>` : ""}
-      ${done.length ? `<div class="grid">${done.map(g => `
-        <button class="card" onclick="openResult('${esc(imgUrl(g.output_url))}','${esc(g.world_name || "عکس من")}',${g.id},${g.in_gallery ? "true" : "false"},${g.is_free ? "true" : "false"})">
+      ${done.length ? `<div class="grid">${done.map((g, i) => `
+        <button class="card" onclick="openResult(${i})">
           <div class="im"><img loading="lazy" src="${esc(imgUrl(g.output_url))}" alt=""></div>
           <div class="nm">${esc(g.world_name || "عکس سفارشی")}${g.is_free ? " · رایگان" : ""}</div></button>`).join("")}</div>`
       : `<div class="empty"><div class="big">🖼️</div>هنوز عکسی نساخته‌ای.<br>از صفحه اصلی یک دنیا انتخاب کن.</div>`}`;
@@ -351,9 +357,12 @@ async function renderMine() {
     else view.innerHTML = `${header()}<div class="empty">آوردن عکس‌ها ناموفق بود.<br><button class="cta" style="max-width:240px;margin:14px auto 0" onclick="renderMine()">تلاش دوباره</button></div>`;
   }
 }
-function openResult(url, name, genId, inGallery, isFree) {
-  openModal(`<h3>${esc(name)}</h3><img class="resultimg" src="${esc(url)}" alt="">
-    ${giftResultNote(isFree)}
+function openResult(i) {
+  const g = (state.mineItems || [])[i];
+  if (!g) return;
+  const url = imgUrl(g.output_url), genId = g.id, inGallery = g.in_gallery;
+  openModal(`<h3>${esc(g.world_name || "عکس من")}</h3><img class="resultimg" src="${esc(url)}" alt="">
+    ${giftResultNote(g.is_free)}
     <a class="cta" style="display:block;text-decoration:none" href="${esc(url)}" target="_blank" rel="noopener">باز کردن / ذخیره عکس</a>
     ${genId ? (inGallery
       ? `<div class="note">این عکس به نگارخانه فرستاده شده است.</div>`
@@ -593,6 +602,7 @@ async function payZibal() {
     /* fallback=true: مسیر فعلی بک‌اند برای پرداخت زیبال وقتی پرچم
        مستقیم پک خاموش است ولی دکمه جایگزین روشن است. */
     const r = await api("/coins/purchases/zibal", { method: "POST", json: { pack_id: state.selectedPack, fallback: true } });
+    if (!/^https:\/\//.test(String(r.payment_url || ""))) throw new Error("bad payment url");
     localStorage.setItem("chehre_pending_purchase", String(r.purchase_id));
     location.href = r.payment_url;
   } catch (e) {
