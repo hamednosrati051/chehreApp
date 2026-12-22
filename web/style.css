@@ -138,3 +138,23 @@ img{display:block}
 .headbtns{display:flex;align-items:center;gap:8px}
 .iconbtn{width:40px;height:40px;background:#fff;border:1px solid var(--line);border-radius:50%;display:flex;align-items:center;justify-content:center;color:var(--ink);box-shadow:0 2px 8px rgba(22,35,63,.06)}
 .iconbtn svg{width:20px;height:20px}
+
+/* مودال هدیه ورود — مثل اپ */
+.giftmodal{text-align:center}
+.giftmodal h3{font-size:18px}
+.giftpair{display:flex;gap:10px;margin:14px 0}
+.giftcol{flex:1}
+.giftcol small{display:block;color:var(--mut);font-size:12px;margin-top:6px}
+.giftim{position:relative}
+.giftim img{width:100%;aspect-ratio:1;object-fit:cover;border-radius:14px;display:block}
+.giftim.paid img{border:2px solid #E8B84B}
+.giftchip{position:absolute;top:6px;inset-inline-start:6px;border-radius:999px;padding:3px 8px;font-size:11px;font-weight:700}
+.giftchip.free{background:rgba(0,0,0,.45);color:#fff}
+.giftchip.paid{background:linear-gradient(135deg,var(--gold2),var(--gold));color:#fff}
+.giftmodal>b{display:block;font-size:14px;margin-bottom:16px}
+.giftbadge{background:#8A5A00;color:#fff;border-radius:999px;padding:2px 10px;font-size:13px;margin-inline-start:8px}
+.giftquality{text-align:center;color:#B8860B;font-size:13px;margin-top:8px}
+.giftresult{text-align:center;margin-top:10px}
+.giftresult p{font-size:13px}
+.giftresult b{display:block;color:#B8860B;font-size:15px;margin-top:2px;line-height:1.9}
+.giftresult span{display:block;color:#B8860B;font-size:13px;font-weight:700;margin-top:6px}

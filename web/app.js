@@ -88,6 +88,7 @@ function renderHome() {
     .concat(state.categories.map(c =>
       `<button class="chip ${state.categoryId === c.id ? "on" : ""}" onclick="setCategory(${c.id})">${esc(c.name)}</button>`)).join("");
   let body = "";
+  let promoPlaced = false;
   if (state.categoryId !== null) {
     const list = state.worlds.filter(w => w.category_id === state.categoryId);
     const cat = state.categories.find(c => c.id === state.categoryId);
@@ -101,7 +102,10 @@ function renderHome() {
       const cards = t.display_type === "round"
         ? ws.map(w => `<button class="rcard" onclick="openWorld(${w.id})"><div class="ring"><img loading="lazy" src="${esc(imgUrl(w.sample_image_url))}" alt=""></div><div class="nm">${esc(w.name)}</div></button>`).join("")
         : ws.map(w => `<button class="tcard" onclick="openWorld(${w.id})"><img loading="lazy" src="${esc(imgUrl(w.sample_image_url))}" alt=""><span class="cap"><span>${esc(w.name)}</span><span class="badge">${fa(w.coin_price)} سکه</span></span></button>`).join("");
-      return `<div class="sec"><b>${esc(t.name)}</b></div><div class="trendrow">${cards}</div>`;
+      const section = `<div class="sec"><b>${esc(t.name)}</b></div><div class="trendrow">${cards}</div>`;
+      /* باکس تبلیغاتی نورا دقیقاً زیر ترند اول (مناسبت‌ها) */
+      if (!promoPlaced) { promoPlaced = true; return section + nouraPromo(); }
+      return section;
     }).join("");
     const fresh = state.worlds.slice().sort((a, b) => b.id - a.id).slice(0, 20);
     body += `<div class="sec"><b>دنیاهای تازه</b><button onclick="go('search')">مشاهده همه</button></div>
@@ -111,7 +115,7 @@ function renderHome() {
     ${ann ? `<div class="announce">${esc(ann.title)}</div>` : ""}
     <div class="chips">${chips}</div>
     ${body}
-    ${nouraPromo()}
+    ${promoPlaced ? "" : nouraPromo()}
     ${promoBanner()}
     ${iosGuide()}`;
 }
@@ -139,9 +143,31 @@ function requireLogin(next) {
   openLogin(next);
   return false;
 }
+function giftEnabled() {
+  const v = state.settings.entry_gift_enabled;
+  return v === undefined || (String(v) !== "0" && String(v).toLowerCase() !== "false");
+}
+/* مودال هدیه ورود — عین اپ: فقط ثبت‌نام جدید و وقتی هدیه روشن است. */
+function showGiftModal(next) {
+  openModal(`<div class="giftmodal">
+    <h3>۱ تصویر رایگان هدیه گرفتید!</h3>
+    <p>همون عکس، دو کیفیت — ببین تفاوت رو:</p>
+    <div class="giftpair">
+      <div class="giftcol"><div class="giftim"><img src="assets/modal_free.jpg" alt="">
+        <span class="giftchip free">کیفیت متوسط</span></div><small>مدل رایگان</small></div>
+      <div class="giftcol"><div class="giftim paid"><img src="assets/modal_paid.jpg" alt="">
+        <span class="giftchip paid">کیفیت بالا</span></div><small>مدل پولی</small></div>
+    </div>
+    <b>با سکه، چهره و جزئیات قشنگ‌تر می‌شه</b>
+    <button class="cta" id="gift-start">شروع کن</button></div>`);
+  $("#gift-start").onclick = () => {
+    closeModal();
+    if (typeof next === "function") next(); else go(state.tab);
+  };
+}
 function openLogin(next) {
   openModal(`<h3>ورود به چهره‌ساز</h3>
-    <p>شماره موبایلت را وارد کن تا کد ورود پیامک شود. همان حساب اپ اندروید است؛ سکه و عکس‌هایت یکی است.</p>
+    <p>${giftEnabled() ? "شماره موبایلت را وارد کن؛ با اولین ورود ۱ تصویر هدیه می‌گیری." : "شماره موبایلت را وارد کن."}</p>
     <div class="field"><label>شماره موبایل</label>
       <input id="login-mobile" dir="ltr" inputmode="tel" placeholder="09123456789" maxlength="11" autocomplete="tel"></div>
     <button class="cta" id="login-send">ارسال کد ورود</button>
@@ -168,8 +194,9 @@ function openLogin(next) {
         try {
           const r = await api("/auth/otp/verify", { method: "POST", json: { mobile, code } });
           token = r.token; localStorage.setItem("chehre_token", token);
-          closeModal(); toast(r.is_new ? "خوش آمدی! 🎉" : "وارد شدی ✅");
           await loadUser();
+          if (r.is_new && giftEnabled()) { showGiftModal(next); return; }
+          closeModal(); toast("وارد شدی ✅");
           if (typeof next === "function") next(); else go(state.tab);
         } catch (e) { toast("کد اشتباه یا منقضی است."); b2.disabled = false; b2.textContent = "ورود"; }
       };
@@ -194,8 +221,9 @@ function openWorld(id) {
   state.tab = "world";
   document.querySelectorAll("#bottomnav button").forEach(b => b.classList.toggle("on", b.dataset.tab === "home"));
   const bal = state.balance ? fa(state.balance.coins) + " سکه" : "—";
-  const freeNote = state.balance && state.balance.free_image > 0
-    ? `<div class="note">🎁 ${fa(state.balance.free_image)} عکس رایگان داری؛ اول همان مصرف می‌شود.</div>` : "";
+  const hasGift = state.balance && state.balance.free_image > 0;
+  const freeNote = hasGift
+    ? `<div class="giftquality">رایگان با کیفیت استاندارد — با سکه کیفیت عالی</div>` : "";
   view.innerHTML = `
     <div class="back"><button class="arr" onclick="go('home')">→</button><b>${esc(w.name)}</b></div>
     <div class="poster"><img src="${esc(imgUrl(w.sample_image_url))}" alt="${esc(w.name)}"><span class="badge">${fa(w.coin_price)} سکه</span></div>
@@ -206,8 +234,8 @@ function openWorld(id) {
       <span class="change">${pendingFile ? "تغییر عکس" : "انتخاب عکس"}</span>
     </button>
     <div class="cost"><span>هزینه ساخت: <b>${fa(w.coin_price)} سکه</b></span><span>موجودی: ${bal}</span></div>
+    <button class="cta" id="gen-btn" onclick="startGeneration(${w.id})">${hasGift ? `ساخت تصویر <span class="giftbadge">هدیه</span>` : `ساخت عکس ✦ ${fa(w.coin_price)} سکه`}</button>
     ${freeNote}
-    <button class="cta" id="gen-btn" onclick="startGeneration(${w.id})">ساخت عکس ✦ ${fa(w.coin_price)} سکه</button>
     <div class="note">عکس ساخته‌شده در «تصاویر من» ذخیره می‌شود</div>`;
   window.scrollTo(0, 0);
 }
@@ -252,8 +280,16 @@ async function startGeneration(worldId) {
     else if (e.status === 400) toast("عکس قبول نشد؛ عکس دیگری امتحان کن.");
     else toast("ساخت عکس شروع نشد؛ دوباره تلاش کن.");
     const w = state.worlds.find(x => x.id === worldId);
-    if (w) btn.textContent = `ساخت عکس ✦ ${fa(w.coin_price)} سکه`;
+    if (w) btn.innerHTML = state.balance && state.balance.free_image > 0
+      ? `ساخت تصویر <span class="giftbadge">هدیه</span>` : `ساخت عکس ✦ ${fa(w.coin_price)} سکه`;
   }
+}
+/* متن نتیجه عکس هدیه — عین اپ. */
+function giftResultNote(isFree) {
+  if (!isFree) return "";
+  return `<div class="giftresult"><p>این تصویر با هدیه رایگان ساخته شد</p>
+    <b>تصویر بعدی با سکه، کیفیت خیلی عالی دارد — چهره و حالت‌ها قشنگ‌تر</b>
+    <span>هدیه را دانلود کن؛ فقط ۲۴ ساعت می‌ماند</span></div>`;
 }
 function pollGeneration(id) {
   openModal(`<div class="genstatus"><div class="spin"></div>
@@ -267,6 +303,7 @@ function pollGeneration(id) {
         loadUser();
         openModal(`<h3>عکست آماده شد 🎉</h3>
           <img class="resultimg" src="${esc(imgUrl(g.output_url))}" alt="عکس ساخته‌شده">
+          ${giftResultNote(g.is_free)}
           <a class="cta" style="display:block;text-decoration:none" href="${esc(imgUrl(g.output_url))}" target="_blank" rel="noopener">باز کردن / ذخیره عکس</a>
           <button class="cta ghost" onclick="submitToGallery(${id})">🖼️ ارسال به نگارخانه</button>
           <button class="cta ghost" onclick="closeModal();go('mine')">رفتن به تصاویر من</button>`);
@@ -305,7 +342,7 @@ async function renderMine() {
       <div class="sec"><b>تصاویر من</b><button onclick="openCustom()">✦ عکس سفارشی</button></div>
       ${busy.length ? `<div class="iosguide">⏳ ${fa(busy.length)} عکس در حال ساخت است؛ کمی بعد این صفحه را تازه کن.</div>` : ""}
       ${done.length ? `<div class="grid">${done.map(g => `
-        <button class="card" onclick="openResult('${esc(imgUrl(g.output_url))}','${esc(g.world_name || "عکس من")}',${g.id},${g.in_gallery ? "true" : "false"})">
+        <button class="card" onclick="openResult('${esc(imgUrl(g.output_url))}','${esc(g.world_name || "عکس من")}',${g.id},${g.in_gallery ? "true" : "false"},${g.is_free ? "true" : "false"})">
           <div class="im"><img loading="lazy" src="${esc(imgUrl(g.output_url))}" alt=""></div>
           <div class="nm">${esc(g.world_name || "عکس سفارشی")}${g.is_free ? " · رایگان" : ""}</div></button>`).join("")}</div>`
       : `<div class="empty"><div class="big">🖼️</div>هنوز عکسی نساخته‌ای.<br>از صفحه اصلی یک دنیا انتخاب کن.</div>`}`;
@@ -314,8 +351,9 @@ async function renderMine() {
     else view.innerHTML = `${header()}<div class="empty">آوردن عکس‌ها ناموفق بود.<br><button class="cta" style="max-width:240px;margin:14px auto 0" onclick="renderMine()">تلاش دوباره</button></div>`;
   }
 }
-function openResult(url, name, genId, inGallery) {
+function openResult(url, name, genId, inGallery, isFree) {
   openModal(`<h3>${esc(name)}</h3><img class="resultimg" src="${esc(url)}" alt="">
+    ${giftResultNote(isFree)}
     <a class="cta" style="display:block;text-decoration:none" href="${esc(url)}" target="_blank" rel="noopener">باز کردن / ذخیره عکس</a>
     ${genId ? (inGallery
       ? `<div class="note">این عکس به نگارخانه فرستاده شده است.</div>`
@@ -527,7 +565,7 @@ async function renderProfile() {
       <div><b>کاربر چهره‌ساز</b><small dir="ltr">${esc(state.me ? state.me.mobile_masked : "")}</small></div>
     </div>
     <div class="balance"><div><small>موجودی سکه</small><b>${state.balance ? fa(state.balance.coins) : "…"} سکه</b>
-      ${state.balance && state.balance.free_image > 0 ? `<small>🎁 ${fa(state.balance.free_image)} عکس رایگان</small>` : ""}</div>
+      ${state.balance && state.balance.free_image > 0 ? `<small>عکس رایگان باقی‌مانده: ${fa(state.balance.free_image)}</small>` : ""}</div>
       <div class="coin">س</div></div>
     <div class="sec"><b>خرید سکه</b></div>
     ${packs.map(p => `<button class="pack ${state.selectedPack === p.id ? "on" : ""}" onclick="selectPack(${p.id})">
