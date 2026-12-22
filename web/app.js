@@ -8,6 +8,7 @@ const $ = (s, r) => (r || document).querySelector(s);
 const view = $("#view");
 const fa = n => Number(n || 0).toLocaleString("fa-IR");
 const imgUrl = u => String(u||"").replace(/^https:\/\/chehre\.inourai\.ir/, "");
+const faDigits = s => String(s || "").replace(/[۰-۹]/g, d => "۰۱۲۳۴۵۶۷۸۹".indexOf(d)).replace(/[٠-٩]/g, d => "٠١٢٣٤٥٦٧٨٩".indexOf(d));
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 
 let token = localStorage.getItem("chehre_token") || "";
@@ -15,9 +16,10 @@ let state = {
   worlds: [], categories: [], trends: [], announcements: [],
   settings: {}, packs: [], balance: null, me: null,
   tab: "home", categoryId: null, searchQ: "", selectedPack: null,
-  customCoins: 10,
+  customCoins: 10, gallery: [], likedIds: new Set(), customDraft: "",
 };
 let pendingFile = null, pendingPreview = "";
+let customFile = null, customPreview = "", pickTarget = "world";
 
 async function api(path, opts = {}) {
   const headers = Object.assign({}, opts.headers || {});
@@ -48,7 +50,10 @@ function coinPill() {
   return `<button class="coinpill" onclick="go('profile')">🪙 ${c} سکه${free}</button>`;
 }
 function header() {
-  return `<div class="head"><div class="logo">چهره‌ساز <span>✦</span></div>${coinPill()}</div>`;
+  return `<div class="head"><div class="logo">چهره‌ساز <span>✦</span></div>
+    <div class="headbtns"><button class="iconbtn" onclick="go('search')" aria-label="جستجو">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg></button>
+    ${coinPill()}</div></div>`;
 }
 function worldCard(w) {
   return `<button class="card" onclick="openWorld(${w.id})">
@@ -104,16 +109,11 @@ function renderHome() {
   }
   view.innerHTML = `${header()}
     ${ann ? `<div class="announce">${esc(ann.title)}</div>` : ""}
-    <div class="searchbox">🔍<input id="home-search" placeholder="جستجوی دنیا…" value="${esc(state.searchQ)}"></div>
     <div class="chips">${chips}</div>
     ${body}
     ${nouraPromo()}
     ${promoBanner()}
     ${iosGuide()}`;
-  const inp = $("#home-search");
-  inp.addEventListener("input", () => { state.searchQ = inp.value; });
-  inp.addEventListener("keydown", e => { if (e.key === "Enter") go("search"); });
-  inp.addEventListener("focus", () => { if (!state.searchQ) go("search"); });
 }
 function setCategory(id) { state.categoryId = id; renderHome(); window.scrollTo(0, 0); }
 
@@ -143,22 +143,26 @@ function openLogin(next) {
   openModal(`<h3>ورود به چهره‌ساز</h3>
     <p>شماره موبایلت را وارد کن تا کد ورود پیامک شود. همان حساب اپ اندروید است؛ سکه و عکس‌هایت یکی است.</p>
     <div class="field"><label>شماره موبایل</label>
-      <input id="login-mobile" dir="ltr" inputmode="tel" placeholder="09123456789" maxlength="11"></div>
+      <input id="login-mobile" dir="ltr" inputmode="tel" placeholder="09123456789" maxlength="11" autocomplete="tel"></div>
     <button class="cta" id="login-send">ارسال کد ورود</button>
     <button class="cta ghost" onclick="closeModal()">بستن</button>`);
   $("#login-send").onclick = async () => {
-    const mobile = $("#login-mobile").value.trim();
+    const mobile = faDigits($("#login-mobile").value).replace(/\D/g, "");
     if (!/^09\d{9}$/.test(mobile)) return toast("شماره موبایل درست نیست.");
     const btn = $("#login-send"); btn.disabled = true; btn.textContent = "در حال ارسال…";
     try {
-      await api("/auth/otp/request", { method: "POST", json: { mobile } });
+      /* ورود پیامکی شاخه بازار در ادمین خاموش است (503 sms_disabled)؛
+         وب مثل نسخه مایکت با پیامک وارد می‌شود، پس درخواست کد با
+         store=myket می‌رود. تأیید بدون store است تا ستون store کاربر
+         دست نخورد. */
+      await api("/auth/otp/request", { method: "POST", json: { mobile, store: "myket" } });
       openModal(`<h3>کد ورود</h3><p>کد پیامک‌شده به ${esc(mobile)} را وارد کن.</p>
         <div class="field"><label>کد ورود</label>
-          <input id="login-code" dir="ltr" inputmode="numeric" placeholder="123456" maxlength="6"></div>
+          <input id="login-code" dir="ltr" inputmode="numeric" placeholder="123456" maxlength="6" autocomplete="one-time-code"></div>
         <button class="cta" id="login-verify">ورود</button>
         <button class="cta ghost" onclick="openLogin()">تغییر شماره</button>`);
       $("#login-verify").onclick = async () => {
-        const code = $("#login-code").value.trim();
+        const code = faDigits($("#login-code").value).replace(/\D/g, "");
         if (!code) return toast("کد را وارد کن.");
         const b2 = $("#login-verify"); b2.disabled = true; b2.textContent = "در حال بررسی…";
         try {
@@ -170,7 +174,10 @@ function openLogin(next) {
         } catch (e) { toast("کد اشتباه یا منقضی است."); b2.disabled = false; b2.textContent = "ورود"; }
       };
     } catch (e) {
-      toast("ارسال کد ناموفق بود؛ دوباره تلاش کن.");
+      if (e.status === 429) toast("درخواست کد زیاد شده؛ یک ساعت دیگر تلاش کن.");
+      else if (e.status === 503) toast("ورود با پیامک فعلاً خاموش است.");
+      else if (e.status === 502) toast("پیامک ارسال نشد؛ دوباره تلاش کن.");
+      else toast("ارسال کد ناموفق بود؛ دوباره تلاش کن.");
       btn.disabled = false; btn.textContent = "ارسال کد ورود";
     }
   };
@@ -204,11 +211,19 @@ function openWorld(id) {
     <div class="note">عکس ساخته‌شده در «تصاویر من» ذخیره می‌شود</div>`;
   window.scrollTo(0, 0);
 }
-function pickPhoto() { $("#file-input").click(); }
+function pickPhoto(target) { pickTarget = target || "world"; $("#file-input").click(); }
 $("#file-input").addEventListener("change", e => {
   const f = e.target.files[0];
+  e.target.value = "";
   if (!f) return;
   if (f.size > 20 * 1024 * 1024) { toast("حجم عکس بیشتر از ۲۰ مگابایت است."); return; }
+  if (pickTarget === "custom") {
+    customFile = f;
+    if (customPreview) URL.revokeObjectURL(customPreview);
+    customPreview = URL.createObjectURL(f);
+    renderCustom();
+    return;
+  }
   pendingFile = f;
   if (pendingPreview) URL.revokeObjectURL(pendingPreview);
   pendingPreview = URL.createObjectURL(f);
@@ -253,6 +268,7 @@ function pollGeneration(id) {
         openModal(`<h3>عکست آماده شد 🎉</h3>
           <img class="resultimg" src="${esc(imgUrl(g.output_url))}" alt="عکس ساخته‌شده">
           <a class="cta" style="display:block;text-decoration:none" href="${esc(imgUrl(g.output_url))}" target="_blank" rel="noopener">باز کردن / ذخیره عکس</a>
+          <button class="cta ghost" onclick="submitToGallery(${id})">🖼️ ارسال به نگارخانه</button>
           <button class="cta ghost" onclick="closeModal();go('mine')">رفتن به تصاویر من</button>`);
         return;
       }
@@ -289,7 +305,7 @@ async function renderMine() {
       <div class="sec"><b>تصاویر من</b><button onclick="openCustom()">✦ عکس سفارشی</button></div>
       ${busy.length ? `<div class="iosguide">⏳ ${fa(busy.length)} عکس در حال ساخت است؛ کمی بعد این صفحه را تازه کن.</div>` : ""}
       ${done.length ? `<div class="grid">${done.map(g => `
-        <button class="card" onclick="openResult('${esc(imgUrl(g.output_url))}','${esc(g.world_name || "عکس من")}')">
+        <button class="card" onclick="openResult('${esc(imgUrl(g.output_url))}','${esc(g.world_name || "عکس من")}',${g.id},${g.in_gallery ? "true" : "false"})">
           <div class="im"><img loading="lazy" src="${esc(imgUrl(g.output_url))}" alt=""></div>
           <div class="nm">${esc(g.world_name || "عکس سفارشی")}${g.is_free ? " · رایگان" : ""}</div></button>`).join("")}</div>`
       : `<div class="empty"><div class="big">🖼️</div>هنوز عکسی نساخته‌ای.<br>از صفحه اصلی یک دنیا انتخاب کن.</div>`}`;
@@ -298,41 +314,200 @@ async function renderMine() {
     else view.innerHTML = `${header()}<div class="empty">آوردن عکس‌ها ناموفق بود.<br><button class="cta" style="max-width:240px;margin:14px auto 0" onclick="renderMine()">تلاش دوباره</button></div>`;
   }
 }
-function openResult(url, name) {
+function openResult(url, name, genId, inGallery) {
   openModal(`<h3>${esc(name)}</h3><img class="resultimg" src="${esc(url)}" alt="">
     <a class="cta" style="display:block;text-decoration:none" href="${esc(url)}" target="_blank" rel="noopener">باز کردن / ذخیره عکس</a>
+    ${genId ? (inGallery
+      ? `<div class="note">این عکس به نگارخانه فرستاده شده است.</div>`
+      : `<button class="cta ghost" onclick="submitToGallery(${genId})">🖼️ ارسال به نگارخانه</button>`) : ""}
     <button class="cta ghost" onclick="closeModal()">بستن</button>`);
 }
 
-function openCustom() {
-  if (!requireLogin(openCustom)) return;
-  openModal(`<h3>✦ عکس سفارشی</h3>
-    <p>پرامپتت را بنویس؛ عکس اختیاری است. هزینه: ${fa(state.customCoins)} سکه.</p>
+function openCustom() { go("custom"); }
+
+function renderCustom() {
+  const improveOn = String(state.settings.custom_prompt_improve_enabled ?? "1") !== "0";
+  const bal = state.balance ? fa(state.balance.coins) + " سکه" : "—";
+  view.innerHTML = `${header()}
+    <div class="sec"><b>✦ عکس سفارشی</b></div>
+    <p class="sub">پرامپتت را بنویس و عکس دلخواهت را بساز. عکس اختیاری است؛ اگر عکس بدهی، همان عکس با پرامپت تو ویرایش می‌شود.</p>
+    <button class="selfie" onclick="pickPhoto('custom')">
+      <div class="avatar">${customPreview ? `<img src="${customPreview}" alt="">` :
+        `<svg width="30" height="30" viewBox="0 0 24 24" fill="#fff"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-6.5 8-6.5s8 2.5 8 6.5z"/></svg>`}</div>
+      <div><b>عکس شما (اختیاری)</b><small>${customFile ? esc(customFile.name) : "بدون عکس هم می‌شود ساخت"}</small></div>
+      <span class="change">${customFile ? "تغییر عکس" : "انتخاب عکس"}</span>
+    </button>
+    ${customFile ? `<button class="linkbtn" onclick="clearCustomPhoto()">حذف عکس انتخاب‌شده</button>` : ""}
     <div class="field"><label>پرامپت</label>
-      <textarea id="custom-prompt" rows="4" placeholder="مثلاً: من کنار برج ایفل در غروب، لباس رسمی…"></textarea></div>
-    <button class="cta ghost" onclick="pickPhoto();toast('عکس انتخاب شد؛ بعد «ساخت» را بزن.')">📷 انتخاب عکس (اختیاری)</button>
-    <button class="cta" id="custom-go">ساخت عکس ✦ ${fa(state.customCoins)} سکه</button>
-    <button class="cta ghost" onclick="closeModal()">بستن</button>`);
-  $("#custom-go").onclick = async () => {
-    const prompt = $("#custom-prompt").value.trim();
-    if (!prompt) return toast("اول پرامپت را بنویس.");
-    const btn = $("#custom-go"); btn.disabled = true; btn.textContent = "در حال شروع…";
-    try {
-      let inputUrl = null;
-      if (pendingFile) {
-        const fd = new FormData(); fd.append("file", pendingFile);
-        const up = await api("/uploads", { method: "POST", body: fd });
-        inputUrl = up.url;
-      }
-      const created = await api("/generations/custom", { method: "POST", json: { prompt, input_url: inputUrl } });
-      pollGeneration(created.id);
-    } catch (e) {
-      btn.disabled = false; btn.textContent = `ساخت عکس ✦ ${fa(state.customCoins)} سکه`;
-      if (e.status === 402) { toast("سکه کافی نداری."); closeModal(); go("profile"); }
-      else if (e.data && e.data.error) toast(e.data.error);
-      else toast("ساخت شروع نشد؛ دوباره تلاش کن.");
+      <textarea id="custom-prompt" rows="5" maxlength="500" placeholder="مثلاً: من کنار برج ایفل در غروب، لباس رسمی، نور طلایی…">${esc(state.customDraft)}</textarea></div>
+    <div id="custom-history"></div>
+    ${improveOn ? `<button class="cta ghost" id="improve-btn" onclick="improvePrompt()">✨ بهبود پرامپت</button>` : ""}
+    <div class="cost"><span>هزینه ساخت: <b>${fa(state.customCoins)} سکه</b></span><span>موجودی: ${bal}</span></div>
+    <button class="cta" id="custom-go" onclick="startCustom()">ساخت عکس ✦ ${fa(state.customCoins)} سکه</button>
+    <div class="note">عکس سفارشی فقط با سکه ساخته می‌شود و در «تصاویر من» ذخیره می‌شود</div>`;
+  const ta = $("#custom-prompt");
+  ta.addEventListener("input", () => { state.customDraft = ta.value; });
+  if (token) loadCustomHistory();
+}
+function clearCustomPhoto() {
+  customFile = null;
+  if (customPreview) URL.revokeObjectURL(customPreview);
+  customPreview = "";
+  renderCustom();
+}
+async function loadCustomHistory() {
+  try {
+    const prompts = await api("/generations/custom/prompts");
+    const box = $("#custom-history");
+    if (!box || !prompts.length) return;
+    box.innerHTML = `<div class="sec" style="margin-top:12px"><b style="font-size:15px">پرامپت‌های قبلی تو</b></div>
+      <div class="chips" style="flex-wrap:wrap;overflow:visible">${prompts.map((p, i) =>
+        `<button class="chip" onclick="useOldPrompt(${i})">${esc(p.slice(0, 42))}${p.length > 42 ? "…" : ""}</button>`).join("")}</div>`;
+    state.oldPrompts = prompts;
+  } catch (e) { /* تاریخچه اختیاری است */ }
+}
+function useOldPrompt(i) {
+  state.customDraft = (state.oldPrompts || [])[i] || "";
+  renderCustom();
+}
+async function improvePrompt() {
+  const prompt = ($("#custom-prompt").value || "").trim();
+  if (!prompt) return toast("اول پرامپت را بنویس.");
+  if (!requireLogin(() => go("custom"))) return;
+  const btn = $("#improve-btn");
+  btn.disabled = true; btn.textContent = "در حال بهبود پرامپت…";
+  try {
+    const r = await api("/custom-prompt/suggest", { method: "POST", json: { prompt } });
+    const sugs = (r && r.suggestions) || [];
+    if (!sugs.length) throw new Error("empty");
+    state.suggestions = sugs;
+    const box = (title, faText, enText, onclick) => `
+      <button class="sugbox" onclick="${onclick}">
+        <b>${title}</b>
+        ${faText ? `<p>${esc(faText)}</p>` : ""}
+        <span dir="ltr">${esc(enText)}</span>
+      </button>`;
+    openModal(`<h3>✨ بهبود پرامپت</h3>
+      <p>یکی را انتخاب کن؛ تا انتخاب نکنی پرامپتت عوض نمی‌شود.</p>
+      ${box("پرامپت خودم", "", prompt, "pickSuggestion(-1)")}
+      ${sugs.map((s, i) => box("پیشنهاد " + fa(i + 1), s.fa || "", s.en || "", `pickSuggestion(${i})`)).join("")}
+      <button class="cta ghost" onclick="closeModal()">بستن</button>`);
+  } catch (e) {
+    if (e.status === 403) toast("بهبود پرامپت فعلاً خاموش است.");
+    else if (e.status === 401) { token = ""; localStorage.removeItem("chehre_token"); openLogin(() => go("custom")); }
+    else if (e.data && e.data.error) toast(e.data.error);
+    else toast("بهبود پرامپت ناموفق بود؛ دوباره تلاش کن.");
+  } finally {
+    const b = $("#improve-btn");
+    if (b) { b.disabled = false; b.textContent = "✨ بهبود پرامپت"; }
+  }
+}
+function pickSuggestion(i) {
+  if (i >= 0 && state.suggestions && state.suggestions[i]) {
+    state.customDraft = state.suggestions[i].en || state.customDraft;
+    toast("پیشنهاد انتخاب شد ✅");
+  }
+  closeModal();
+  renderCustom();
+}
+async function startCustom() {
+  const prompt = ($("#custom-prompt").value || "").trim();
+  if (!prompt) return toast("اول پرامپت را بنویس.");
+  state.customDraft = prompt;
+  if (!requireLogin(() => go("custom"))) return;
+  const btn = $("#custom-go"); btn.disabled = true; btn.textContent = "در حال شروع…";
+  try {
+    let inputUrl = null;
+    if (customFile) {
+      const fd = new FormData(); fd.append("file", customFile);
+      const up = await api("/uploads", { method: "POST", body: fd });
+      inputUrl = up.url;
     }
-  };
+    const created = await api("/generations/custom", { method: "POST", json: { prompt, input_url: inputUrl } });
+    pollGeneration(created.id);
+  } catch (e) {
+    btn.disabled = false; btn.textContent = `ساخت عکس ✦ ${fa(state.customCoins)} سکه`;
+    if (e.status === 402) { toast("سکه کافی نداری؛ اول سکه بخر."); go("profile"); }
+    else if (e.status === 401) { token = ""; localStorage.removeItem("chehre_token"); openLogin(() => go("custom")); }
+    else if (e.data && e.data.error) toast(e.data.error);
+    else toast("ساخت شروع نشد؛ دوباره تلاش کن.");
+  }
+}
+
+/* ---------------- نگارخانه ---------------- */
+async function renderGallery() {
+  view.innerHTML = `${header()}<div class="sec"><b>نگارخانه کاربران</b></div>
+    <div class="loading"><div class="spin"></div>در حال آوردن نگارخانه…</div>`;
+  try {
+    const [items] = await Promise.all([
+      api("/gallery/public"),
+      token ? api("/image-likes").then(likes => {
+        state.likedIds = new Set((likes || []).map(l => l.id));
+      }).catch(() => {}) : Promise.resolve(),
+    ]);
+    state.gallery = items || [];
+    view.innerHTML = `${header()}
+      <div class="sec"><b>نگارخانه کاربران</b><span style="color:var(--mut);font-size:13px">${fa(state.gallery.length)} عکس</span></div>
+      <p class="sub">عکس‌های تأییدشده کاربران چهره‌ساز. روی هر عکس بزن تا بزرگ ببینی.</p>
+      ${state.gallery.length ? `<div class="ggrid">${state.gallery.map((g, i) => `
+        <div class="gcard">
+          <button class="gim" onclick="openGalleryItem(${i})">
+            <img loading="lazy" src="${esc(imgUrl(g.image_url))}" alt="">
+            ${g.is_free ? "" : `<span class="qchip">کیفیت بالا</span>`}
+          </button>
+          <div class="gnm"><span>${esc(g.world_name || "عکس سفارشی")}</span>
+            <button class="heart ${state.likedIds.has(g.generation_id) ? "on" : ""}" id="heart-${g.generation_id}"
+              onclick="toggleLike(${g.generation_id})" aria-label="پسندیدن">♥</button></div>
+        </div>`).join("")}</div>`
+      : `<div class="empty"><div class="big">🖼️</div>هنوز عکسی در نگارخانه منتشر نشده است.</div>`}
+      ${promoBanner()}`;
+  } catch (e) {
+    view.innerHTML = `${header()}<div class="sec"><b>نگارخانه کاربران</b></div>
+      <div class="empty">آوردن نگارخانه ناموفق بود.<br>
+      <button class="cta" style="max-width:240px;margin:14px auto 0" onclick="renderGallery()">تلاش دوباره</button></div>`;
+  }
+}
+function openGalleryItem(i) {
+  const g = state.gallery[i];
+  if (!g) return;
+  const liked = state.likedIds.has(g.generation_id);
+  openModal(`<h3>${esc(g.world_name || "عکس سفارشی")}</h3>
+    <img class="resultimg" src="${esc(imgUrl(g.image_url))}" alt="">
+    ${g.world_id ? `<button class="cta" onclick="closeModal();openWorld(${g.world_id})">ساخت عکس در همین دنیا</button>` : ""}
+    <button class="cta ghost" id="modal-heart" onclick="toggleLike(${g.generation_id}, true)">${liked ? "♥ پسندیده‌ای" : "♡ پسندیدن"}</button>
+    <button class="cta ghost" onclick="closeModal()">بستن</button>`);
+}
+async function toggleLike(genId, inModal) {
+  if (!requireLogin(() => go("gallery"))) return;
+  const liked = state.likedIds.has(genId);
+  try {
+    if (liked) {
+      await api("/image-likes/" + genId, { method: "DELETE" });
+      state.likedIds.delete(genId);
+    } else {
+      await api("/image-likes", { method: "POST", json: { generation_id: genId } });
+      state.likedIds.add(genId);
+    }
+    const h = document.getElementById("heart-" + genId);
+    if (h) h.classList.toggle("on", state.likedIds.has(genId));
+    const mh = $("#modal-heart");
+    if (mh) mh.textContent = state.likedIds.has(genId) ? "♥ پسندیده‌ای" : "♡ پسندیدن";
+  } catch (e) {
+    if (e.status === 404) toast("قلب فقط روی عکس‌های خودت کار می‌کند.");
+    else if (e.status === 401) { token = ""; localStorage.removeItem("chehre_token"); openLogin(() => go("gallery")); }
+    else toast("ثبت پسند ناموفق بود.");
+  }
+}
+async function submitToGallery(genId) {
+  if (!requireLogin(() => go("mine"))) return;
+  try {
+    const r = await api("/gallery/submit", { method: "POST", json: { generation_id: genId } });
+    toast(r.duplicate ? "این عکس قبلاً به نگارخانه فرستاده شده است." : "فرستاده شد؛ بعد از تأیید در نگارخانه می‌آید ✅", 4500);
+    closeModal();
+    if (state.tab === "mine") renderMine();
+  } catch (e) {
+    toast("ارسال به نگارخانه ناموفق بود.");
+  }
 }
 
 async function renderProfile() {
@@ -374,6 +549,7 @@ async function renderProfile() {
 function selectPack(id) { state.selectedPack = id; renderProfile(); }
 async function payZibal() {
   if (!requireLogin(() => go("profile"))) return;
+  if (!state.selectedPack) return toast("اول یک بسته سکه انتخاب کن.");
   const btn = $("#pay-btn"); btn.disabled = true; btn.textContent = "در حال اتصال به درگاه…";
   try {
     /* fallback=true: مسیر فعلی بک‌اند برای پرداخت زیبال وقتی پرچم
@@ -383,7 +559,10 @@ async function payZibal() {
     location.href = r.payment_url;
   } catch (e) {
     btn.disabled = false; btn.textContent = "پرداخت با زیبال";
-    toast("اتصال به درگاه ناموفق بود؛ دوباره تلاش کن.");
+    if (e.status === 403) toast("پرداخت زیبال برای این بسته فعلاً فعال نیست.");
+    else if (e.status === 503) toast("درگاه پرداخت فعلاً در دسترس نیست.");
+    else if (e.status === 401) { token = ""; localStorage.removeItem("chehre_token"); openLogin(() => go("profile")); }
+    else toast("اتصال به درگاه ناموفق بود؛ دوباره تلاش کن.");
   }
 }
 async function openHistory() {
@@ -410,6 +589,8 @@ function go(tab) {
   document.querySelectorAll("#bottomnav button").forEach(b => b.classList.toggle("on", b.dataset.tab === tab));
   if (tab === "home") renderHome();
   else if (tab === "search") renderSearch();
+  else if (tab === "custom") renderCustom();
+  else if (tab === "gallery") renderGallery();
   else if (tab === "mine") renderMine();
   else if (tab === "profile") renderProfile();
   window.scrollTo(0, 0);
@@ -426,19 +607,53 @@ async function loadUser() {
     if (e.status === 401) { token = ""; localStorage.removeItem("chehre_token"); state.balance = null; state.me = null; }
   }
 }
-async function recheckPendingPurchase() {
+let recheckRunning = false;
+async function recheckPendingPurchase(retries = 5) {
   const pid = localStorage.getItem("chehre_pending_purchase");
-  if (!pid || !token) return;
+  if (!pid || !token || recheckRunning) return;
+  recheckRunning = true;
   try {
-    const r = await api(`/coins/purchases/${pid}/zibal/recheck`, { method: "POST" });
-    if (r.status === "paid" || r.already_credited) {
-      localStorage.removeItem("chehre_pending_purchase");
-      await loadUser();
-      toast("پرداخت موفق بود؛ سکه‌ها اضافه شدند 🎉", 5000);
-      if (state.tab === "profile") renderProfile();
+    for (let i = 0; i < retries; i++) {
+      let r;
+      try {
+        r = await api(`/coins/purchases/${pid}/zibal/recheck`, { method: "POST" });
+      } catch (e) {
+        if (e.status === 404 || e.status === 400) {
+          localStorage.removeItem("chehre_pending_purchase");
+          return;
+        }
+        /* 502/503: درگاه در دسترس نیست؛ بعداً دوباره بررسی می‌شود. */
+        if (i < retries - 1) await new Promise(res => setTimeout(res, 4000));
+        continue;
+      }
+      /* بک‌اند وضعیت موفق را verified/consumed برمی‌گرداند، نه paid. */
+      if (r.status === "verified" || r.status === "consumed" || r.already_credited) {
+        localStorage.removeItem("chehre_pending_purchase");
+        await loadUser();
+        toast("پرداخت موفق بود؛ سکه‌ها اضافه شدند 🎉", 5000);
+        if (state.tab === "profile") renderProfile();
+        return;
+      }
+      if (r.status === "failed") {
+        localStorage.removeItem("chehre_pending_purchase");
+        await loadUser();
+        toast("پرداخت کامل نشد؛ پولی از حسابت کم نشده است.", 5000);
+        if (state.tab === "profile") renderProfile();
+        return;
+      }
+      /* pending: ممکن است تسویه هنوز تمام نشده باشد؛ چند بار دیگر بپرس. */
+      if (i < retries - 1) await new Promise(res => setTimeout(res, 4000));
     }
-  } catch (e) { /* بعداً دوباره بررسی می‌شود */ }
+  } finally {
+    recheckRunning = false;
+  }
 }
+/* برگشت از درگاه: کالبک زیبال صفحه نتیجه بک‌اند را نشان می‌دهد و کاربر
+   دستی به وب برمی‌گردد؛ با برگشت به تب، وضعیت پرداخت بررسی می‌شود. */
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) recheckPendingPurchase(3);
+});
+window.addEventListener("focus", () => recheckPendingPurchase(3));
 async function init() {
   view.innerHTML = `<div class="loading" style="padding-top:90px"><div class="spin"></div>در حال آوردن چهره‌ساز…</div>`;
   try {
@@ -458,7 +673,7 @@ async function init() {
   await loadUser();
   const q = new URLSearchParams(location.search);
   if (q.get("world")) openWorld(Number(q.get("world")));
-  else go(["home", "search", "mine", "profile"].includes(q.get("tab")) ? q.get("tab") : "home");
+  else go(["home", "search", "custom", "gallery", "mine", "profile"].includes(q.get("tab")) ? q.get("tab") : "home");
   recheckPendingPurchase();
 }
 init();
