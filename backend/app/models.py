@@ -287,6 +287,9 @@ class AppPurchase(db.Model):
     # پیگیری زیبال (trackId؛ یکتا، مثل توکن بازار برای idempotency).
     gateway = db.Column(db.String(20), default="bazaar", nullable=False)
     zibal_track_id = db.Column(db.String(50), unique=True)
+    # منبع خرید: 'web' یعنی نسخه‌ی وب (صفحه‌ی نتیجه دکمه‌ی برگشت به
+    # سایت می‌گیرد)؛ NULL یعنی اپ و جریان‌های موجود دست‌نخورده‌اند.
+    source = db.Column(db.String(16), nullable=True)
     amount_irr = db.Column(db.BigInteger, nullable=False)
     status = db.Column(
         db.Enum("pending", "verified", "consumed", "failed", name="purchase_status"),
