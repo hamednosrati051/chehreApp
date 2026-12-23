@@ -84,6 +84,12 @@ def _to_jpeg(data):
 # فقط تلاش اول نسل هدیه؛ fallbackها و مسیر پولی دست‌نخورده‌اند.
 GIFT_FIRST_MODEL_TIMEOUT = 90
 
+# مهلت مدل اصلی پولی (تصمیم مالک ۲۰۲۶-۱۲-۲۳): همه مدل‌های اصلی
+# پولی حداکثر ۱۲۰ ثانیه فرصت دارند تا اگر هنگ کردند، fallback قبل
+# از سقف ۲۵۰ ثانیه‌ای سویپر برسد و معطلی کاربر کمتر شود. مهلت
+# fallback و زنجیره‌ی هدیه/رایگان دست‌نخورده‌اند.
+PAID_FIRST_MODEL_TIMEOUT = 120
+
 
 def _download_to_temp(url):
     last_exc = None
@@ -339,11 +345,12 @@ def process_image_job(generation_id):
 
                 try:
                     # تلاش اول نسل هدیه مهلت ۹۰ ثانیه‌ای دارد تا اگر مدل
-                    # اول هنگ کرد، fallback رایگان قبل از سویپر برسد.
+                    # اول هنگ کرد، fallback رایگان قبل از سویپر برسد؛
+                    # مدل اصلی پولی مهلت ۱۲۰ ثانیه‌ای دارد.
                     out = (
                         run(model, GIFT_FIRST_MODEL_TIMEOUT)
                         if gift_chain
-                        else run(model)
+                        else run(model, PAID_FIRST_MODEL_TIMEOUT)
                     )
                 except Exception as first_exc:
                     print(f"gen {gen.id} model {gen.model_id} failed: {first_exc}", flush=True)
