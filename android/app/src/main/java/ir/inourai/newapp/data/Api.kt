@@ -555,8 +555,9 @@ fun friendlyGenerationError(raw: String?): String {
     // (Your output has been flagged)؛ هر دو یعنی همان ترکیب
     // دنیا+عکس دوباره هم رد می‌شود، پس کاربر باید دنیای دیگری بگیرد.
     if (raw.contains("content_policy_violation") || raw.contains("safety system") ||
-        raw.contains("3030") || raw.contains("has been flagged")) {
-        return "رد ایمنی مدل؛ دنیای دیگری را امتحان کن — هزینه‌ای از تو کم نشده است."
+        raw.contains("3030") || raw.contains("has been flagged") ||
+        raw.contains("مطابق با قوانین")) {
+        return "پرامپت مورد نظر مطابق با قوانین نیست لطفا پرامپت رو تغییر بدید"
     }
     if (raw.contains("provider http")) {
         return "ساخت ناموفق بود (خطای سرویس‌دهنده)؛ دوباره تلاش کن"

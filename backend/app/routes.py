@@ -1449,6 +1449,40 @@ def _gallery_generation_ids(gen_ids):
     }
 
 
+SAFETY_REJECTION_MESSAGE = (
+    "پرامپت مورد نظر مطابق با قوانین نیست لطفا پرامپت رو تغییر بدید"
+)
+
+# نشانه‌های رد ایمنی providerها (مدل ۳۰ Cheapest Imagen و مدل ۲۱
+# Banana و مدل‌های قبلی). متن خام provider به کاربر نمی‌رسد؛ خطای
+# نهایی با پیام فارسی ثابت + نشانه‌ای که اپ فعلی می‌شناسد برمی‌گردد
+# تا اپ و وب آن را رد ایمنی بدانند، نه خطای فنی.
+_SAFETY_ERROR_MARKERS = (
+    "content_policy_violation",
+    "content policy",
+    "safety system",
+    "safety",
+    "has been flagged",
+    "flagged",
+    "moderation",
+    "policy violation",
+    "inappropriate",
+    "3030",
+    "مطابق با قوانین",
+    "محتوای نامناسب",
+    "رد ایمنی",
+)
+
+
+def _public_generation_error(error_message):
+    if not error_message:
+        return error_message
+    lowered = error_message.lower()
+    if any(marker in lowered for marker in _SAFETY_ERROR_MARKERS):
+        return f"content_policy_violation: {SAFETY_REJECTION_MESSAGE}"
+    return error_message
+
+
 @generations_bp.get("/generations/<int:gen_id>")
 @require_auth
 def get_generation(gen_id):
@@ -1470,7 +1504,7 @@ def get_generation(gen_id):
             "charged": bool(gen.charged),
             # نسخه‌ی ۱۳، افزایشی: رایگان/هدیه بودن (برای متن اطلاع ۲۴ ساعته).
             "is_free": gen.id not in spent_ids,
-            "error": gen.error_message,
+            "error": _public_generation_error(gen.error_message),
             "world_id": gen.world_id,
             "world_name": world.name if world else None,
         }

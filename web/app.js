@@ -316,8 +316,13 @@ function pollGeneration(id) {
       }
       if (g.status === "failed") {
         loadUser();
+        const errText = String(g.error || "");
+        const safety = errText.includes("content_policy_violation") ||
+          errText.includes("مطابق با قوانین");
         openModal(`<h3>ساخت ناموفق بود</h3>
-          <p>هزینه‌ای از تو کم نشده است. دنیای دیگری را امتحان کن یا دوباره تلاش کن.</p>
+          <p>${safety
+            ? "پرامپت مورد نظر مطابق با قوانین نیست لطفا پرامپت رو تغییر بدید"
+            : "هزینه‌ای از تو کم نشده است. دنیای دیگری را امتحان کن یا دوباره تلاش کن."}</p>
           <button class="cta" onclick="closeModal()">باشه</button>`);
         return;
       }
