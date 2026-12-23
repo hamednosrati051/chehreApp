@@ -79,6 +79,12 @@ function nouraPromo() {
     ${s.slot1_ad1_icon_url ? `<img src="${esc(imgUrl(s.slot1_ad1_icon_url))}" alt="">` : ""}
     <div><b>${esc(s.slot1_ad1_title)}</b><p>${esc(s.slot1_ad1_body || "")}</p></div></a>`;
 }
+function secondPromo() {
+  const s = state.settings;
+  if (String(s.slot1_ad2_enabled) !== "1" || !s.slot1_ad2_image_url) return "";
+  const link = safeUrl(s.slot1_ad2_site_url) || "#";
+  return `<a class="ad2promo" href="${esc(link)}" target="_blank" rel="noopener"><img loading="lazy" src="${esc(imgUrl(s.slot1_ad2_image_url))}" alt="${esc(s.slot1_ad2_title || "")}"></a>`;
+}
 function iosGuide() {
   const isIos = /iPhone|iPad|iPod/.test(navigator.userAgent);
   const standalone = window.navigator.standalone || matchMedia("(display-mode: standalone)").matches;
@@ -109,7 +115,7 @@ function renderHome() {
         : ws.map(w => `<button class="tcard" onclick="openWorld(${w.id})"><img loading="lazy" src="${esc(imgUrl(w.sample_image_url))}" alt=""><span class="cap"><span>${esc(w.name)}</span><span class="badge">${fa(w.coin_price)} سکه</span></span></button>`).join("");
       const section = `<div class="sec"><b>${esc(t.name)}</b></div><div class="trendrow">${cards}</div>`;
       /* باکس تبلیغاتی نورا دقیقاً زیر ترند اول (مناسبت‌ها) */
-      if (!promoPlaced) { promoPlaced = true; return section + nouraPromo(); }
+      if (!promoPlaced) { promoPlaced = true; return section + nouraPromo() + secondPromo(); }
       return section;
     }).join("");
     const fresh = state.worlds.slice().sort((a, b) => b.id - a.id).slice(0, 20);
@@ -120,7 +126,7 @@ function renderHome() {
     ${ann ? `<div class="announce">${esc(ann.title)}</div>` : ""}
     <div class="chips">${chips}</div>
     ${body}
-    ${promoPlaced ? "" : nouraPromo()}
+    ${promoPlaced ? "" : nouraPromo() + secondPromo()}
     ${promoBanner()}
     ${iosGuide()}`;
 }

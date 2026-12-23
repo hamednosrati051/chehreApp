@@ -1941,7 +1941,7 @@ def public_gallery():
 # ---------------- world detail ----------------
 
 
-PUBLIC_SETTINGS = ("about_us", "support_info", "bug_report_info", "bazaar_url", "myket_url", "rules_privacy", "entry_gift_enabled", "promo_modal_title", "promo_modal_body", "promo_modal_show_number", "promo_modal_enabled", "myket_bazaar_login_disabled", "myket_sms_login_disabled", "slot1_ad1_enabled", "slot1_ad1_title", "slot1_ad1_body", "slot1_ad1_bazaar_url", "slot1_ad1_site_url", "slot1_ad1_icon_url", "slot1_ad1_enabled_myket", "slot1_ad2_enabled", "slot1_ad2_title", "slot1_ad2_body", "slot1_ad2_bazaar_url", "slot1_ad2_site_url", "slot1_ad2_icon_url", "slot1_ad2_enabled_myket", "slot2_enabled", "slot2_enabled_myket", "slot2_adivery_app_id", "slot2_adivery_placement_id", "custom_prompt_improve_enabled")
+PUBLIC_SETTINGS = ("about_us", "support_info", "bug_report_info", "bazaar_url", "myket_url", "rules_privacy", "entry_gift_enabled", "promo_modal_title", "promo_modal_body", "promo_modal_show_number", "promo_modal_enabled", "myket_bazaar_login_disabled", "myket_sms_login_disabled", "slot1_ad1_enabled", "slot1_ad1_title", "slot1_ad1_body", "slot1_ad1_bazaar_url", "slot1_ad1_site_url", "slot1_ad1_icon_url", "slot1_ad1_enabled_myket", "slot1_ad2_enabled", "slot1_ad2_title", "slot1_ad2_body", "slot1_ad2_bazaar_url", "slot1_ad2_site_url", "slot1_ad2_icon_url", "slot1_ad2_enabled_myket", "slot1_ad2_image_url", "slot2_enabled", "slot2_enabled_myket", "slot2_adivery_app_id", "slot2_adivery_placement_id", "custom_prompt_improve_enabled")
 
 # پیش‌فرض‌های اسلات‌های تبلیغاتی خانه (v19، item 6): وقتی ادمین هنوز
 # چیزی ذخیره نکرده، اپ همین‌ها را می‌بیند — تبلیغ اول نورا روشن است،
@@ -5707,6 +5707,9 @@ def admin_upload_ad_icon():
     ad = (request.form.get("ad") or "").strip()
     if ad not in ("1", "2"):
         return jsonify({"error": "ad must be 1 or 2"}), 400
+    kind = (request.form.get("kind") or "icon").strip()
+    if kind not in ("icon", "image") or (kind == "image" and ad != "2"):
+        return jsonify({"error": "kind must be icon, or image for ad 2"}), 400
     f = request.files.get("file")
     if not f or not f.filename:
         return jsonify({"error": "file required"}), 400
@@ -5714,20 +5717,21 @@ def admin_upload_ad_icon():
     if ext not in AD_ICON_EXTS or (f.mimetype or "") not in AD_ICON_MIMES:
         return jsonify({"error": "only png/jpg/webp images allowed"}), 400
     data = f.read()
-    if len(data) > AD_ICON_MAX_BYTES:
-        return jsonify({"error": "file too large (max 2MB)"}), 400
-    filename = f"slot1-ad{ad}-icon.{ext}"
+    max_bytes = 5 * 1024 * 1024 if kind == "image" else AD_ICON_MAX_BYTES
+    if len(data) > max_bytes:
+        return jsonify({"error": "file too large"}), 400
+    filename = f"slot1-ad{ad}-{kind}.{ext}"
     dest_dir = os.path.join(current_app.static_folder, "ad-icons")
     os.makedirs(dest_dir, exist_ok=True)
     for old in os.listdir(dest_dir):
-        if old.startswith(f"slot1-ad{ad}-icon.") and old != filename:
+        if old.startswith(f"slot1-ad{ad}-{kind}.") and old != filename:
             try:
                 os.remove(os.path.join(dest_dir, old))
             except OSError:
                 pass
     with open(os.path.join(dest_dir, filename), "wb") as fh:
         fh.write(data)
-    key = f"slot1_ad{ad}_icon_url"
+    key = f"slot1_ad{ad}_{kind}_url"
     url = AD_ICON_BASE_URL + "/" + filename
     row = AppSetting.query.get(key)
     if row:

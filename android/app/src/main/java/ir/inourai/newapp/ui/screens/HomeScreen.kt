@@ -117,6 +117,7 @@ private data class Slot1Ad(
     val bazaarUrl: String,
     val siteUrl: String,
     val iconUrl: String,
+    val imageUrl: String = "",
 )
 
 /** v19 (6): Adivery.configure یک‌بار در هر پروسس و با همان APP_ID
@@ -228,6 +229,7 @@ fun HomeScreen(onWorld: (Long) -> Unit, onSearch: () -> Unit) {
             bazaarUrl: String?,
             siteUrl: String?,
             iconUrl: String?,
+            imageUrl: String? = null,
         ) {
             if (!settingOn(enabled)) return
             ads += Slot1Ad(
@@ -236,6 +238,7 @@ fun HomeScreen(onWorld: (Long) -> Unit, onSearch: () -> Unit) {
                 bazaarUrl = bazaarUrl ?: "",
                 siteUrl = siteUrl ?: "",
                 iconUrl = iconUrl ?: "",
+                imageUrl = imageUrl ?: "",
             )
         }
         // v19 (6): فعال‌سازی بنر ۱ و ۲ در مایکت جدا از بازار است —
@@ -256,6 +259,7 @@ fun HomeScreen(onWorld: (Long) -> Unit, onSearch: () -> Unit) {
             settings?.slot1_ad2_bazaar_url,
             settings?.slot1_ad2_site_url,
             settings?.slot1_ad2_icon_url,
+            settings?.slot1_ad2_image_url,
         )
         slot1Ads = ads
         slot2On = settingOn(settings?.slot2_enabled)
@@ -1055,6 +1059,16 @@ private fun Slot1AdBanner(ad: Slot1Ad, isMyket: Boolean) {
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+            if (ad.imageUrl.isNotBlank()) {
+                AsyncImage(
+                    model = ad.imageUrl,
+                    contentDescription = ad.title,
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                        .clickable { openUrl(ad.siteUrl) },
+                    contentScale = ContentScale.FillWidth,
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+            }
             // v19 fix: آیکون کوچک کنار عنوان/متن — فقط وقتی آدرسش
             // پر است؛ خالی یعنی بدون آیکون، بدون جای خالی و بدون فاصله.
             Row(

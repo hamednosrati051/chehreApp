@@ -160,3 +160,6 @@ img{display:block}
 .giftresult p{font-size:13px}
 .giftresult b{display:block;color:#B8860B;font-size:15px;margin-top:2px;line-height:1.9}
 .giftresult span{display:block;color:#B8860B;font-size:13px;font-weight:700;margin-top:6px}
+
+.ad2promo{display:block;margin-top:14px;border-radius:20px;overflow:hidden;border:1px solid var(--line)}
+.ad2promo img{display:block;width:100%;height:auto}
