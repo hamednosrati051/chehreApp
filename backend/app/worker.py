@@ -83,7 +83,7 @@ def _to_jpeg(data):
 # ثانیه‌ای زود خطا می‌دهد و زنجیره‌ی رایگان قبل از سویپر می‌رسد.
 # فقط تلاش اول نسل هدیه؛ fallbackها و مسیر پولی دست‌نخورده‌اند.
 GIFT_FIRST_MODEL_TIMEOUT = 90
-PAID_FIRST_MODEL_TIMEOUT = 120
+PAID_FIRST_MODEL_TIMEOUT = 150
 
 
 def _download_to_temp(url):
