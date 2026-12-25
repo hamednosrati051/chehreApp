@@ -91,7 +91,8 @@ def provider_input(token):
 
 OTP_TTL_MINUTES = 2
 OTP_MAX_PER_HOUR = 5
-TOKEN_DAYS = 30
+# توکن ورود کاربر موقتاً بدون انقضاست (دستور حامد 2026-12-25) تا پرداخت
+# کاربر قدیمی به‌خاطر تمام‌شدن توکن ۳۰ روزه به سرور نرسد.
 DEFAULT_IMAGE_COINS = 10
 
 _FA_DIGITS = str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹")
@@ -257,8 +258,8 @@ def _gift_image_model():
 def _token_for(user):
     payload = {
         # PyJWT 2.8+ «sub» را فقط رشته می‌پذیرد؛ موقع خواندن به int برمی‌گردد.
+        # بدون «exp»: توکن ورود موقتاً نامحدود است.
         "sub": str(user.id),
-        "exp": datetime.datetime.utcnow() + datetime.timedelta(days=TOKEN_DAYS),
     }
     return jwt.encode(payload, current_app.config["SECRET_KEY"], algorithm="HS256")
 
@@ -270,9 +271,16 @@ def require_auth(f):
         if not auth.startswith("Bearer "):
             return jsonify({"error": "unauthorized"}), 401
         try:
+            # verify_exp=False تا توکن‌های قدیمیِ منقضی‌شده هم معتبر بمانند؛
+            # امضا همچنان بررسی می‌شود و توکن ادمین (بدون sub) رد می‌شود.
             data = jwt.decode(
-                auth[7:], current_app.config["SECRET_KEY"], algorithms=["HS256"]
+                auth[7:],
+                current_app.config["SECRET_KEY"],
+                algorithms=["HS256"],
+                options={"verify_exp": False},
             )
+            if data.get("admin"):
+                return jsonify({"error": "unauthorized"}), 401
             user_id = int(data["sub"])
         except Exception:
             return jsonify({"error": "unauthorized"}), 401
@@ -292,8 +300,13 @@ def _optional_user_id():
         return None
     try:
         data = jwt.decode(
-            auth[7:], current_app.config["SECRET_KEY"], algorithms=["HS256"]
+            auth[7:],
+            current_app.config["SECRET_KEY"],
+            algorithms=["HS256"],
+            options={"verify_exp": False},
         )
+        if data.get("admin"):
+            return None
         return int(data["sub"])
     except Exception:
         return None
