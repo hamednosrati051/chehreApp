@@ -91,8 +91,7 @@ def provider_input(token):
 
 OTP_TTL_MINUTES = 2
 OTP_MAX_PER_HOUR = 5
-# توکن ورود کاربر موقتاً بدون انقضاست (دستور حامد 2026-12-25) تا پرداخت
-# کاربر قدیمی به‌خاطر تمام‌شدن توکن ۳۰ روزه به سرور نرسد.
+# User login tokens are temporarily unlimited (no expiry) at Hamed's order 2026-12-25.
 DEFAULT_IMAGE_COINS = 10
 
 _FA_DIGITS = str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹")
@@ -258,7 +257,7 @@ def _gift_image_model():
 def _token_for(user):
     payload = {
         # PyJWT 2.8+ «sub» را فقط رشته می‌پذیرد؛ موقع خواندن به int برمی‌گردد.
-        # بدون «exp»: توکن ورود موقتاً نامحدود است.
+        # No "exp": user login tokens are temporarily unlimited.
         "sub": str(user.id),
     }
     return jwt.encode(payload, current_app.config["SECRET_KEY"], algorithm="HS256")
@@ -271,16 +270,12 @@ def require_auth(f):
         if not auth.startswith("Bearer "):
             return jsonify({"error": "unauthorized"}), 401
         try:
-            # verify_exp=False تا توکن‌های قدیمیِ منقضی‌شده هم معتبر بمانند؛
-            # امضا همچنان بررسی می‌شود و توکن ادمین (بدون sub) رد می‌شود.
             data = jwt.decode(
                 auth[7:],
                 current_app.config["SECRET_KEY"],
                 algorithms=["HS256"],
                 options={"verify_exp": False},
             )
-            if data.get("admin"):
-                return jsonify({"error": "unauthorized"}), 401
             user_id = int(data["sub"])
         except Exception:
             return jsonify({"error": "unauthorized"}), 401
@@ -305,8 +300,6 @@ def _optional_user_id():
             algorithms=["HS256"],
             options={"verify_exp": False},
         )
-        if data.get("admin"):
-            return None
         return int(data["sub"])
     except Exception:
         return None
@@ -4825,9 +4818,27 @@ def admin_get_user(user_id):
         gallery = [
             r for r in gallery if not r.image_url or _upload_file_exists(r.image_url)
         ]
-    # سقف ۲۰ روی لیستِ فیلترشده اعمال می‌شود تا ردیف‌های مرده جای
-    # ردیف‌های سالم را در ۲۰ تای اول نگیرند.
-    gens = gens[:20]
+    # تولیدهای کاربر صفحه‌بندی می‌شوند و همه‌شان در دسترس‌اند
+    # (?gen_page=&gen_page_size=)؛ صفحه‌بندی روی لیستِ فیلترشده اعمال
+    # می‌شود تا ردیف‌های مرده جای ردیف‌های سالم را نگیرند و total
+    # فقط ردیف‌های دیده‌شده را بشمارد.
+    try:
+        gen_page = max(1, int(request.args.get("gen_page", 1)))
+    except (TypeError, ValueError):
+        gen_page = 1
+    try:
+        gen_page_size = min(
+            max(int(request.args.get("gen_page_size", 20)), 1), 200
+        )
+    except (TypeError, ValueError):
+        gen_page_size = 20
+    generations_meta = {
+        "total": len(gens),
+        "page": gen_page,
+        "page_size": gen_page_size,
+    }
+    gen_start = (gen_page - 1) * gen_page_size
+    gens = gens[gen_start:gen_start + gen_page_size]
     gallery = gallery[:20]
     return jsonify(
         {
@@ -4847,6 +4858,7 @@ def admin_get_user(user_id):
                 }
                 for g in gens
             ],
+            "generations_meta": generations_meta,
             "failed_generations": [
                 {
                     "id": g.id,
