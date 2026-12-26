@@ -4952,6 +4952,11 @@ def admin_get_user(user_id):
                 {
                     "id": g.id,
                     "world": worlds.get(g.world_id),
+                    # گزارش ناموفق کاربر: علت ناموفق بودن و، اگر
+                    # «عکس سفارشی» است، پرامپت خود کاربر.
+                    "user_prompt": g.user_prompt,
+                    "model": models.get(g.model_id),
+                    "error_message": g.error_message,
                     "created_at": g.created_at.isoformat() if g.created_at else None,
                 }
                 for g in failed_gens

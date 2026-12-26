@@ -721,7 +721,7 @@ function loginToken(e){ e.preventDefault(); const t = $('l-token').value.trim();
 function logout(){ localStorage.removeItem('chehre_admin_token'); localStorage.removeItem('chehre_admin_user'); showLogin(); }
 function openLightbox(src, cap){ $('lb-img').src = src; $('lb-cap').textContent = cap || ''; $('lightbox').classList.add('on'); }
 function closeLightbox(){ $('lightbox').classList.remove('on'); $('lb-img').src = ''; }
-function openFailModal(){ $('fail-list').innerHTML = currentFailed.length ? `<table><tr><th>دنیا</th><th>تاریخ</th><th>id</th></tr>` + currentFailed.map(f => `<tr><td>${esc(f.world)}</td><td class="muted">${esc(faDate(f.created_at))}</td><td>${f.id}</td></tr>`).join('') + '</table>' : '<p class="muted">ناموفقی نیست.</p>'; $('failModal').classList.add('on'); }
+function openFailModal(){ $('fail-list').innerHTML = currentFailed.length ? `<table><tr><th>دنیا</th><th>علت ناموفق بودن</th><th>تاریخ</th><th>id</th></tr>` + currentFailed.map(f => `<tr><td style="word-break:break-word;">${esc(f.world || (f.user_prompt ? 'عکس سفارشی: ' + f.user_prompt : '—'))}</td><td style="word-break:break-word;">${esc(f.error_message) || '—'}${f.model ? `<br><span class="muted">مدل: ${esc(f.model)}</span>` : ''}</td><td class="muted">${esc(faDate(f.created_at))}</td><td>${f.id}</td></tr>`).join('') + '</table>' : '<p class="muted">ناموفقی نیست.</p>'; $('failModal').classList.add('on'); }
 function closeFailModal(){ $('failModal').classList.remove('on'); }
 function openPromptModal(text){ $('prompt-text').textContent = text || ''; $('promptModal').classList.add('on'); }
 function closePromptModal(){ $('promptModal').classList.remove('on'); }
