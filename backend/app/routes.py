@@ -5,6 +5,7 @@ import json
 import os
 import re
 import random
+import threading
 import uuid
 from functools import wraps
 
@@ -988,6 +989,12 @@ def create_generation_with_image():
             filename = os.path.splitext(filename)[0] + ".jpg"
         except Exception:
             return jsonify({"error": "heic conversion failed"}), 400
+    # عکس ناقص/خراب همین‌جا، پیش از ساخت ردیف و رزرو سکه، یا سالم
+    # شود یا رد شود (نسل‌های truncated ورکر: ۵۸ مورد تا ۲۰۲۶-۱۲-۲۶).
+    validated = _validate_or_repair_image(raw, filename)
+    if validated is None:
+        return jsonify({"error": CORRUPT_IMAGE_ERROR}), 400
+    raw, filename = validated
     # عکس کجِ برچسب‌دار (EXIF Orientation) همین‌جا صاف شود تا مدل
     # ورودی کج نگیرد؛ بقیه دست‌نخورده عبور می‌کنند.
     raw, filename = _normalize_orientation(raw, filename)
@@ -1825,6 +1832,82 @@ def _normalize_orientation(raw: bytes, filename: str):
         return raw, filename
 
 
+# پیام رد عکس خراب/ناقص در آپلود (پیش از ساخت نسل و رزرو سکه).
+CORRUPT_IMAGE_ERROR = "عکس ارسالی خراب یا ناقصه؛ یه عکس سالم دوباره بفرست."
+
+# پرچم LOAD_TRUNCATED_IMAGES سراسری PIL است؛ قفل نمی‌گذارد خواندن
+# سخت‌گیرانه‌ی یک آپلود هم‌زمان با تعمیر آپلود دیگر سهل‌گیرانه شود.
+_IMAGE_VALIDATE_LOCK = threading.Lock()
+
+
+def _validate_or_repair_image(raw: bytes, filename: str):
+    """عکس ورودی را موقع آپلود کامل بخوان؛ سالم/قابل‌تعمیر را برگردان.
+
+    خروجی (raw, filename) یا None یعنی خرابِ غیرقابل‌تعمیر و آپلود
+    باید همان‌جا 400 بگیرد. عکس سالم بایت‌به‌بایت دست نمی‌خورد.
+    فایلی که PIL اصلاً عکس نمی‌شناسد مثل قبل دست‌نخورده عبور می‌کند
+    (محدودیت نوع نداریم؛ داور نهایی ارائه‌دهنده است). عکس شناخته‌شده‌ای
+    که کامل خوانده نمی‌شود (مثل JPEG ناقص از انتها) با خواندن
+    سهل‌گیرانه تعمیر و به JPEG سالم بازنویسی می‌شود، مگر بخش گمشده
+    بزرگ باشد: نوار خاکستریِ انتهای تصویرِ تعمیرشده اگر از ۲٪ ارتفاع
+    (حداقل ۱۶ پیکسل) بیشتر باشد، عکس رد می‌شود تا کاربر برای خروجی
+    ناقص سکه ندهد.
+    """
+    with _IMAGE_VALIDATE_LOCK:
+        try:
+            import io as _io
+
+            from PIL import Image, ImageFile, ImageOps
+        except Exception:
+            return raw, filename
+        try:
+            img = Image.open(_io.BytesIO(raw))
+            if not img.format:
+                return raw, filename
+            img.load()
+            if img.width <= 0 or img.height <= 0:
+                raise ValueError("empty image")
+            return raw, filename
+        except Image.UnidentifiedImageError:
+            return raw, filename
+        except Exception:
+            pass
+        # تعمیر: خواندن سهل‌گیرانه + بازنویسی JPEG سالم.
+        try:
+            ImageFile.LOAD_TRUNCATED_IMAGES = True
+            try:
+                img = Image.open(_io.BytesIO(raw))
+                img.load()
+                rgb = ImageOps.exif_transpose(img).convert("RGB")
+            finally:
+                ImageFile.LOAD_TRUNCATED_IMAGES = False
+            width, height = rgb.size
+            if width <= 0 or height <= 0:
+                return None
+            # بخش خوانده‌نشده با خاکستری (128,128,128) پر می‌شود؛
+            # نوار خاکستریِ چسبیده به انتها اندازه‌ی بخش گمشده است.
+            pixels = rgb.load()
+            step = max(1, width // 64)
+            gray_rows = 0
+            for y in range(height - 1, -1, -1):
+                samples = [pixels[x, y] for x in range(0, width, step)]
+                gray = sum(1 for p in samples if p == (128, 128, 128))
+                if gray >= len(samples) * 0.9:
+                    gray_rows += 1
+                else:
+                    break
+            if gray_rows > max(16, height // 50):
+                return None
+            buf = _io.BytesIO()
+            rgb.save(buf, format="JPEG", quality=90)
+            repaired = buf.getvalue()
+            check = Image.open(_io.BytesIO(repaired))
+            check.load()
+            return repaired, os.path.splitext(filename)[0] + ".jpg"
+        except Exception:
+            return None
+
+
 @uploads_bp.post("/uploads")
 @require_auth
 def upload():
@@ -1856,6 +1939,12 @@ def upload():
             filename = os.path.splitext(filename)[0] + ".jpg"
         except Exception:
             return jsonify({"error": "heic conversion failed"}), 400
+    # عکس ناقص/خراب پیش از ذخیره یا سالم شود یا رد شود تا نسل بعداً
+    # با رزرو سکه در ورکر شکست نخورد (اپ‌های قدیمی هم از همین مسیرند).
+    validated = _validate_or_repair_image(raw, filename)
+    if validated is None:
+        return jsonify({"error": CORRUPT_IMAGE_ERROR}), 400
+    raw, filename = validated
     raw, filename = _normalize_orientation(raw, filename)
     url = storage_svc.upload_bytes(raw, filename)
     return jsonify({"url": url})
