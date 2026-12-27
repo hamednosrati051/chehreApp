@@ -289,22 +289,29 @@ function renderHome() {
       ${list.length ? `<div class="grid">${list.map(worldCard).join("")}</div>`
                     : `<div class="empty"><div class="big">🖼️</div>در این دسته دنیایی نیست.</div>`}`;
   } else {
-    body = state.trends.map(t => {
+    /* جای باکس/بنر از تنظیم ادمین: زیر ترند چندم (۱ تا ۵،
+       پیش‌فرض ۱؛ هر ترندی که آن‌جا باشد). ترند کمتر از عدد یعنی
+       زیر آخرین ترند رندرشده. */
+    const promoAfter = Math.min(5, Math.max(1,
+      parseInt(state.settings.promo_items_after_trend, 10) || 1));
+    const rendered = state.trends.filter(t =>
+      (t.world_ids || []).some(id => byId[id]));
+    const promoIdx = Math.min(promoAfter, rendered.length) - 1;
+    body = rendered.map((t, idx) => {
       const ws = (t.world_ids || []).map(id => byId[id]).filter(Boolean);
-      if (!ws.length) return "";
       const cards = t.display_type === "round"
         ? ws.map(w => `<button class="rcard" onclick="openWorld(${w.id})"><div class="ring"><img loading="lazy" src="${esc(imgUrl(w.sample_image_url))}" alt=""></div><div class="nm">${esc(w.name)}</div></button>`).join("")
         : ws.map(w => `<button class="tcard" onclick="openWorld(${w.id})"><img loading="lazy" src="${esc(imgUrl(w.sample_image_url))}" alt=""><span class="cap"><span>${esc(w.name)}</span><span class="badge">${fa(w.coin_price)} سکه</span></span></button>`).join("");
       const section = `<div class="sec"><b>${esc(t.name)}</b></div><div class="trendrow">${cards}</div>`;
-      /* باکس/بنر یکپارچه دقیقاً زیر ترند اول (مناسبت‌ها) */
-      if (!promoPlaced) { promoPlaced = true; return section + promoSection(); }
+      if (idx === promoIdx) { promoPlaced = true; return section + promoSection(); }
       return section;
     }).join("");
     const fresh = state.worlds.slice().sort((a, b) => b.id - a.id).slice(0, 20);
     body += `<div class="sec"><b>دنیاهای تازه</b><button onclick="go('search')">مشاهده همه</button></div>
       <div class="grid">${fresh.map(worldCard).join("")}</div>`;
   }
-  /* یکپارچه فقط زیر ترند مناسبت‌ها (پیشنهادی)؛ در دسته‌ها نمی‌آید.
+  /* یکپارچه زیر ترند انتخابی ادمین (پیشنهادی)؛ در دسته‌ها نمی‌آید.
+     هیچ ترندی نباشد، بالای بخش‌ها (tailPromo) می‌آید.
      بدون promo_items، جای قبلی slot1_* حتی در دسته‌ها می‌ماند. */
   const tailPromo = promoPlaced ? ""
     : state.categoryId === null ? promoSection()

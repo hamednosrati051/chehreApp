@@ -175,6 +175,10 @@ V24_SETTING_DEFAULTS = {
     "welcome_packet_enabled": "0",
     "welcome_packet_coins": "",
     "welcome_packet_text": "",
+    # جای تبلیغ‌ها زیر ترند چندم (۱ تا ۵): چرخه‌ی باکس/بنر زیر
+    # ترند ۱ (هر ترندی که اول باشد)، ادیوری زیر ترند ۴.
+    "promo_items_after_trend": "1",
+    "adivery_after_trend": "4",
 }
 
 
@@ -2363,7 +2367,7 @@ def public_gallery():
 # ---------------- world detail ----------------
 
 
-PUBLIC_SETTINGS = ("about_us", "support_info", "bug_report_info", "bazaar_url", "myket_url", "rules_privacy", "entry_gift_enabled", "promo_modal_title", "promo_modal_body", "promo_modal_show_number", "promo_modal_enabled", "myket_bazaar_login_disabled", "myket_sms_login_disabled", "slot1_ad1_enabled", "slot1_ad1_title", "slot1_ad1_body", "slot1_ad1_bazaar_url", "slot1_ad1_site_url", "slot1_ad1_icon_url", "slot1_ad1_enabled_myket", "slot1_ad2_enabled", "slot1_ad2_title", "slot1_ad2_body", "slot1_ad2_bazaar_url", "slot1_ad2_site_url", "slot1_ad2_icon_url", "slot1_ad2_enabled_myket", "slot2_enabled", "slot2_enabled_myket", "slot2_adivery_app_id", "slot2_adivery_placement_id", "custom_prompt_improve_enabled", "retention_paid_enabled", "retention_paid_days", "retention_free_enabled", "retention_free_hours", "welcome_packet_enabled", "welcome_packet_coins", "welcome_packet_text")
+PUBLIC_SETTINGS = ("about_us", "support_info", "bug_report_info", "bazaar_url", "myket_url", "rules_privacy", "entry_gift_enabled", "promo_modal_title", "promo_modal_body", "promo_modal_show_number", "promo_modal_enabled", "myket_bazaar_login_disabled", "myket_sms_login_disabled", "slot1_ad1_enabled", "slot1_ad1_title", "slot1_ad1_body", "slot1_ad1_bazaar_url", "slot1_ad1_site_url", "slot1_ad1_icon_url", "slot1_ad1_enabled_myket", "slot1_ad2_enabled", "slot1_ad2_title", "slot1_ad2_body", "slot1_ad2_bazaar_url", "slot1_ad2_site_url", "slot1_ad2_icon_url", "slot1_ad2_enabled_myket", "slot2_enabled", "slot2_enabled_myket", "slot2_adivery_app_id", "slot2_adivery_placement_id", "custom_prompt_improve_enabled", "retention_paid_enabled", "retention_paid_days", "retention_free_enabled", "retention_free_hours", "welcome_packet_enabled", "welcome_packet_coins", "welcome_packet_text", "promo_items_after_trend", "adivery_after_trend")
 
 # پیش‌فرض‌های اسلات‌های تبلیغاتی خانه (v19، item 6): وقتی ادمین هنوز
 # چیزی ذخیره نکرده، اپ همین‌ها را می‌بیند — تبلیغ اول نورا روشن است،
@@ -2616,6 +2620,16 @@ def _legacy_slot_settings_from_promo(items):
     return out
 
 
+def _after_trend_value(raw, default):
+    """جای تبلیغ زیر ترند چندم: عدد ۱ تا ۵؛ نبودن/ناخوانا یعنی
+    پیش‌فرض و بیرون از بازه یعنی نزدیک‌ترین سر بازه."""
+    try:
+        value = int(str(raw).strip())
+    except (TypeError, ValueError):
+        return default
+    return str(min(5, max(1, value)))
+
+
 @content_bp.get("/app/settings")
 def public_app_settings():
     """تنظیمات عمومی اپ (درباره ما، پشتیبانی، لینک‌ها) — بدون احراز هویت،
@@ -2626,6 +2640,12 @@ def public_app_settings():
     out = {r.key: r.value for r in rows}
     defaults = {**AD_SLOT_DEFAULTS, **V24_SETTING_DEFAULTS}
     result = {k: out.get(k, defaults.get(k, "")) for k in PUBLIC_SETTINGS}
+    result["promo_items_after_trend"] = _after_trend_value(
+        result.get("promo_items_after_trend"), "1"
+    )
+    result["adivery_after_trend"] = _after_trend_value(
+        result.get("adivery_after_trend"), "4"
+    )
     items, from_stored = _promo_items(result)
     if from_stored:
         result.update(_legacy_slot_settings_from_promo(items))
@@ -5303,6 +5323,19 @@ def admin_update_settings():
                     {"error": f"{body['key']} must be an integer >= 0"}
                 ), 400
             body["value"] = str(number)
+    if body["key"] in ("promo_items_after_trend", "adivery_after_trend"):
+        # جای تبلیغ زیر ترند چندم: فقط عدد صحیح ۱ تا ۵.
+        try:
+            number = int(str(body["value"]).strip())
+        except (TypeError, ValueError):
+            return jsonify(
+                {"error": f"{body['key']} must be an integer between 1 and 5"}
+            ), 400
+        if number < 1 or number > 5:
+            return jsonify(
+                {"error": f"{body['key']} must be an integer between 1 and 5"}
+            ), 400
+        body["value"] = str(number)
     if body["key"] == "welcome_packet_text":
         if len(str(body["value"])) > 500:
             return jsonify({"error": "welcome_packet_text is too long"}), 400

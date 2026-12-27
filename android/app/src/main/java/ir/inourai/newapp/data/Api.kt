@@ -407,6 +407,10 @@ data class PublicSettings(
     val welcome_packet_text: String? = null,
     // v24: باکس/بنر یکپارچه؛ خالی/نبودن یعنی رفتار قدیمی slot1_*.
     val promo_items: List<PromoItem>? = null,
+    // جای تبلیغ‌ها زیر ترند چندم (۱ تا ۵) از تنظیمات ادمین؛
+    // نبودن کلید یعنی پیش‌فرض: چرخه زیر ترند ۱، ادیوری زیر ترند ۴.
+    val promo_items_after_trend: String? = null,
+    val adivery_after_trend: String? = null,
 )
 
 interface ApiService {

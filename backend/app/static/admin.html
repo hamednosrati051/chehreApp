@@ -456,12 +456,14 @@
       <label><input type="checkbox" id="s2-en-myket"> اسلات ادیوری برای مایکت فعال باشد</label>
       <input id="s2-appid" placeholder="شناسه‌ی اپ ادیوری (app_id)" dir="ltr">
       <input id="s2-place" placeholder="شناسه‌ی جایگاه ادیوری (placement_id)" dir="ltr">
+      <label>ادیوری زیر ترند چندم بیاید؟ <select id="s2-after-trend"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option></select></label>
       <button>ذخیره ادیوری</button>
     </form>
     <p class="muted">اسلات ادیوری خاموش در اپ اصلاً رندر نمی‌شود (نه جای خالی، نه فضای خالی).</p>
     <form class="grid" onsubmit="savePromoItems(event)">
       <h3 style="margin:0;">باکس و بنر یکپارچه (نسخه‌ی ۲۴)</h3>
       <p class="muted" style="margin:0;">فهرست واحد باکس‌ها و بنرها؛ برای هر آیتم نوع (باکس/بنر)، ترتیب و فعال‌بودن بازار/مایکت/وب جدا تنظیم می‌شود. با ذخیره‌ی این فهرست، باکس‌های اپ‌های قدیمی از حداکثر دو باکس اول فعال در بازار/مایکت ساخته می‌شوند و بنرها فقط در نسخه‌ی جدید/وب می‌آیند.</p>
+      <label>باکس و بنر یکپارچه زیر ترند چندم بیاید؟ <select id="promo-after-trend"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option></select></label>
       <div id="promo-items-list"></div>
       <span style="display:flex;gap:6px;flex-wrap:wrap;">
         <button type="button" onclick="addPromoItem('box')">افزودن باکس</button>
@@ -1164,6 +1166,7 @@ async function saveAdSlots(e){ e.preventDefault(); try {
   await api('/admin/settings', 'PATCH', {key: 'slot2_enabled_myket', value: $('s2-en-myket').checked ? '1' : '0'});
   await api('/admin/settings', 'PATCH', {key: 'slot2_adivery_app_id', value: $('s2-appid').value.trim()});
   await api('/admin/settings', 'PATCH', {key: 'slot2_adivery_placement_id', value: $('s2-place').value.trim()});
+  await api('/admin/settings', 'PATCH', {key: 'adivery_after_trend', value: $('s2-after-trend').value});
   setMsg('ادیوری ذخیره شد.', true); loadSettings();
 } catch(err){ setMsg(err.message); } }
 function derivePromoItemsFromLegacy(m){
@@ -1252,6 +1255,7 @@ async function uploadPromoImage(idx, field){
 async function savePromoItems(e){ e.preventDefault(); try {
   const items = collectPromoItems();
   await api('/admin/settings', 'PATCH', {key: 'promo_items_json', value: JSON.stringify(items)});
+  await api('/admin/settings', 'PATCH', {key: 'promo_items_after_trend', value: $('promo-after-trend').value});
   setMsg('باکس و بنر ذخیره شد.', true); loadSettings();
 } catch(err){ setMsg(err.message); } }
 
@@ -1263,6 +1267,8 @@ async function loadPublicSettings(){ try { const ss = await api('/admin/settings
   $('s2-en-myket').checked = m.slot2_enabled_myket === '1';
   $('s2-appid').value = m.slot2_adivery_app_id ?? 'ba6b5953-8bbf-46a9-bd80-3e118d14cff5';
   $('s2-place').value = m.slot2_adivery_placement_id ?? 'd7a4eb79-dba7-49ee-ab5f-3225d5aab44b';
+  $('s2-after-trend').value = ['1','2','3','4','5'].includes(m.adivery_after_trend) ? m.adivery_after_trend : '4';
+  $('promo-after-trend').value = ['1','2','3','4','5'].includes(m.promo_items_after_trend) ? m.promo_items_after_trend : '1';
   // باکس و بنر یکپارچه: فهرست ذخیره‌شده، وگرنه ساخت از slotهای فعلی.
   try { promoItems = m.promo_items_json ? JSON.parse(m.promo_items_json) : derivePromoItemsFromLegacy(m); }
   catch(_e){ promoItems = derivePromoItemsFromLegacy(m); }

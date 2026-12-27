@@ -168,6 +168,35 @@ def main():
         check("promo legacy: web only first box active",
               items[0]["enabled_web"] is True
               and items[1]["enabled_web"] is False, f"got {items}")
+        check("ad placement defaults: promo after trend 1, adivery after 4",
+              j["promo_items_after_trend"] == "1"
+              and j["adivery_after_trend"] == "4", f"got {j}")
+        for key, value in (("promo_items_after_trend", "3"),
+                           ("adivery_after_trend", "5")):
+            r = client.patch("/api/v1/admin/settings", headers=ADMIN_H,
+                             json={"key": key, "value": value})
+            check(f"admin settings: {key}={value} saved",
+                  r.status_code == 200, f"got {r.status_code} {r.data!r}")
+        j = public_settings()
+        check("ad placement: admin values served publicly",
+              j["promo_items_after_trend"] == "3"
+              and j["adivery_after_trend"] == "5", f"got {j}")
+        for key, value in (("promo_items_after_trend", "0"),
+                           ("promo_items_after_trend", "6"),
+                           ("adivery_after_trend", "abc")):
+            r = client.patch("/api/v1/admin/settings", headers=ADMIN_H,
+                             json={"key": key, "value": value})
+            check(f"admin settings: invalid {key}={value} rejected",
+                  r.status_code == 400, f"got {r.status_code} {r.data!r}")
+        set_setting("promo_items_after_trend", "99")
+        set_setting("adivery_after_trend", "xyz")
+        j = public_settings()
+        check("ad placement: stored junk clamped/defaulted publicly",
+              j["promo_items_after_trend"] == "5"
+              and j["adivery_after_trend"] == "4", f"got {j}")
+        del_setting("promo_items_after_trend")
+        del_setting("adivery_after_trend")
+
         check("promo legacy: slot1 keys unchanged without promo key",
               j["slot1_ad1_enabled"] == "1"
               and j["slot1_ad2_enabled"] == "0", f"got {j}")
@@ -707,7 +736,8 @@ def main():
         for fid in ("s-retention-paid-enabled", "s-retention-paid-days",
                     "s-retention-free-enabled", "s-retention-free-hours",
                     "s-welcome-packet-enabled", "s-welcome-packet-coins",
-                    "s-welcome-packet-text", "promo-items-list",
+                    "s-welcome-packet-text", "promo-items-list", "promo-after-trend",
+                    "s2-after-trend",
                     "n-image", "n-image-file"):
             check(f"admin html: has #{fid}", f'id="{fid}"' in admin_html)
         for fn in ("saveRetentionSettings", "saveWelcomePacketSettings",

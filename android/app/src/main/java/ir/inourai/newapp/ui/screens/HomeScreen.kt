@@ -205,6 +205,9 @@ fun HomeScreen(
     var promoItems by remember { mutableStateOf<List<PromoItem>>(emptyList()) }
     // promo_items در پاسخ بود و خالی نبود — وگرنه رفتار قدیمی slot1.
     var promoItemsFromServer by remember { mutableStateOf(false) }
+    // جای تبلیغ‌ها زیر ترند چندم از ادمین (۱ تا ۵).
+    var promoAfterTrend by remember { mutableStateOf(1) }
+    var adiveryAfterTrend by remember { mutableStateOf(4) }
     var modalSamples by remember { mutableStateOf(false) }
     var modalPacket by remember { mutableStateOf(false) }
     var packetClaiming by remember { mutableStateOf(false) }
@@ -281,6 +284,10 @@ fun HomeScreen(
         slot2OnMyket = settingOn(settings?.slot2_enabled_myket)
         slot2AppId = settings?.slot2_adivery_app_id ?: ""
         slot2PlacementId = settings?.slot2_adivery_placement_id ?: ""
+        promoAfterTrend = settings?.promo_items_after_trend
+            ?.toIntOrNull()?.coerceIn(1, 5) ?: 1
+        adiveryAfterTrend = settings?.adivery_after_trend
+            ?.toIntOrNull()?.coerceIn(1, 5) ?: 4
     }
 
     // v24: موجودی و وضعیت پاکت از auth/me (و موجودی از coins/balance
@@ -683,11 +690,12 @@ fun HomeScreen(
         }
     }
 
-    // v24: چرخه‌ی باکس/بنر زیر ترند مناسبت‌ها؛ اگر چنین ترندی در
-    // فهرست رندرشده نیست، زیر اولین ترند (جای قدیمی اسلات ۱).
-    val promoTrendIndex = renderedTrends
-        .indexOfFirst { it.first.name.contains("مناسبت") }
-        .takeIf { it >= 0 } ?: 0
+    // جای تبلیغ‌ها از تنظیم ادمین: زیر ترند چندم (هر ترندی که
+    // آن‌جا باشد)؛ ترند کمتر از عدد یعنی زیر آخرین ترند رندرشده.
+    val promoTrendIndex =
+        minOf(promoAfterTrend, renderedTrends.size) - 1
+    val adiveryTrendIndex =
+        minOf(adiveryAfterTrend, renderedTrends.size) - 1
     val promoVisible = if (promoItemsFromServer) {
         promoItems.isNotEmpty()
     } else {
@@ -872,6 +880,11 @@ fun HomeScreen(
                 }
             }
         }
+        if (renderedTrends.isEmpty() && slot2Visible) {
+            item {
+                AdiveryBannerSlot(slot2AppId, slot2PlacementId)
+            }
+        }
         if (renderedTrends.isEmpty() && favWorlds.isNotEmpty()) {
             item {
                 Text("علاقه‌مندی‌ها", fontWeight = FontWeight.Bold, fontSize = 18.sp)
@@ -953,13 +966,6 @@ fun HomeScreen(
                     }
                 }
             }
-            // v19 (6): اسلات ۲ (ادیوری) زیر ردیف سوم ترند — فقط وقتی
-            // روشن است و شناسه‌ها هستند (وگرنه اصلاً آیتمی نیست).
-            if (index == 2 && slot2Visible) {
-                item {
-                    AdiveryBannerSlot(slot2AppId, slot2PlacementId)
-                }
-            }
             if (index == 0) {
                 item {
                     Row(
@@ -994,9 +1000,9 @@ fun HomeScreen(
                     }
                 }
             }
-            // v24: باکس/بنر یکپارچه در همان چرخه زیر ترند مناسبت‌ها؛
-            // promo_items خالی یعنی رفتار قدیمی slot1 در همان جا.
-            // اسلات ۲ همان‌جای قبلی‌اش زیر ردیف سوم می‌ماند.
+            // باکس/بنر یکپارچه زیر ترند انتخابی ادمین؛ promo_items
+            // خالی یعنی رفتار قدیمی slot1 در همان جا. ادیوری زیر
+            // ترند انتخابی خودش؛ هر دو یک جا باشند اول چرخه، بعد ادیوری.
             if (index == promoTrendIndex && promoVisible) {
                 item {
                     if (promoItemsFromServer) {
@@ -1007,6 +1013,11 @@ fun HomeScreen(
                     } else {
                         Slot1Ads(ads = slot1Ads, isMyket = StoreConfig.STORE_ID == "myket")
                     }
+                }
+            }
+            if (index == adiveryTrendIndex && slot2Visible) {
+                item {
+                    AdiveryBannerSlot(slot2AppId, slot2PlacementId)
                 }
             }
         }
