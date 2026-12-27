@@ -108,7 +108,11 @@ fun LoginScreen(onDone: () -> Unit) {
                     BazaarLoginRequest(account.accountId, store = StoreConfig.STORE_ID),
                 )
                 Session.token = res.token
+                // v24: توکن تازه‌سازی + وضعیت پاکت/هدیه برای مودال خانه.
+                Session.refreshToken = res.refresh_token
                 Session.justRegistered = res.is_new == true
+                Session.loginWelcomePacket = res.welcome_packet
+                Session.loginEntryGiftEnabled = res.entry_gift_enabled
                 onDone()
             } catch (_: Exception) {
                 showOtp = true
@@ -319,7 +323,11 @@ fun LoginScreen(onDone: () -> Unit) {
                                 OtpVerify(mobile, code, store = StoreConfig.STORE_ID),
                             )
                             Session.token = res.token
+                            // v24: توکن تازه‌سازی + وضعیت پاکت/هدیه برای مودال خانه.
+                            Session.refreshToken = res.refresh_token
                             Session.justRegistered = res.is_new == true
+                            Session.loginWelcomePacket = res.welcome_packet
+                            Session.loginEntryGiftEnabled = res.entry_gift_enabled
                             onDone()
                         } catch (e: Exception) {
                             // سرور برای «کد نیست»، «تلاش‌ها تمام شده»،

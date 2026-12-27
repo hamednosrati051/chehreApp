@@ -1,7 +1,9 @@
 """روت‌های API اپ: auth / محتوا / تولید / سکه / گالری."""
 
 import datetime
+import hashlib
 import json
+import secrets
 import os
 import re
 import random
@@ -92,7 +94,8 @@ def provider_input(token):
 
 OTP_TTL_MINUTES = 2
 OTP_MAX_PER_HOUR = 5
-# User login tokens are temporarily unlimited (no expiry) at Hamed's order 2026-12-25.
+# توکن ورود کاربر موقتاً بدون انقضاست (دستور حامد 2026-12-25) تا پرداخت
+# کاربر قدیمی به‌خاطر تمام‌شدن توکن ۳۰ روزه به سرور نرسد.
 DEFAULT_IMAGE_COINS = 10
 
 _FA_DIGITS = str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹")
@@ -159,6 +162,99 @@ def _entry_gift_enabled():
     if row is None:
         return True
     return str(row.value).strip().lower() not in ("0", "false", "no", "off")
+
+
+# نسخه‌ی ۲۴: پیش‌فرض امن تنظیمات تازه. نبودن کلید در app_settings
+# یعنی همین‌ها: حذف پولی خاموش/صفر روز، حذف رایگان روشن با ۶ ساعت
+# (حالت فعلی)، پاکت هدیه خاموش و بدون سکه/متن ثابت.
+V24_SETTING_DEFAULTS = {
+    "retention_paid_enabled": "0",
+    "retention_paid_days": "0",
+    "retention_free_enabled": "1",
+    "retention_free_hours": "6",
+    "welcome_packet_enabled": "0",
+    "welcome_packet_coins": "",
+    "welcome_packet_text": "",
+}
+
+
+def _setting_value(key, default=None):
+    row = AppSetting.query.get(key)
+    return row.value if row is not None else default
+
+
+def _setting_bool(key, default):
+    raw = _setting_value(key)
+    if raw is None or str(raw).strip() == "":
+        return default
+    return str(raw).strip().lower() in ("1", "true", "yes", "on")
+
+
+def _setting_int(key, default=None):
+    """عدد صحیح تنظیم؛ نبودن کلید یعنی default، مقدار ناخوانا یعنی None."""
+    raw = _setting_value(key)
+    if raw is None:
+        return default
+    try:
+        return int(str(raw).strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def _welcome_packet_coins():
+    """سکه‌ی پاکت هدیه؛ فقط عدد صحیح مثبت معتبر است، وگرنه صفر."""
+    value = _setting_int("welcome_packet_coins")
+    return value if value is not None and value > 0 else 0
+
+
+def _welcome_packet_setting_enabled():
+    return _setting_bool("welcome_packet_enabled", False)
+
+
+def _welcome_packet_state(user):
+    """وضعیت پاکت برای پاسخ ورود/me.
+
+    enabled یعنی پاکت واقعاً قابل گرفتن است: تنظیم روشن و سکه‌ی
+    مثبت دارد. eligible/claimed از خود کاربر می‌آیند؛ کاربران
+    قدیمی eligible نیستند و با روشن‌شدن تنظیم هم نمی‌شوند.
+    """
+    coins = _welcome_packet_coins()
+    return {
+        "eligible": bool(getattr(user, "welcome_packet_eligible", False)),
+        "claimed": getattr(user, "welcome_packet_claimed_at", None) is not None,
+        "enabled": bool(_welcome_packet_setting_enabled() and coins > 0),
+        "coins": coins,
+        "text": _setting_value("welcome_packet_text", "") or "",
+    }
+
+
+def _client_version_code(body):
+    raw = (body or {}).get("app_version_code")
+    if isinstance(raw, bool):
+        return None
+    if isinstance(raw, float) and not raw.is_integer():
+        return None
+    try:
+        return int(str(raw).strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def _is_v24_client(body):
+    """مشتری نسخه‌ی ۲۴ به بعد یا وب (platform='web')."""
+    version = _client_version_code(body)
+    platform = str((body or {}).get("platform") or "").strip().lower()
+    return bool((version is not None and version >= 24) or platform == "web")
+
+
+def _welcome_eligible_for_new_user(body):
+    """فقط کاربر جدید نسخه‌ی ۲۴/وب، آن هم وقتی در لحظه‌ی ثبت‌نام
+    پاکت روشن و سکه‌اش عدد صحیح مثبت است."""
+    return bool(
+        _is_v24_client(body)
+        and _welcome_packet_setting_enabled()
+        and _welcome_packet_coins() > 0
+    )
 
 
 def _prompt_filter_enabled():
@@ -255,13 +351,93 @@ def _gift_image_model():
     return _model_from_setting("gift_image_model_id") or _main_image_model()
 
 
-def _token_for(user):
+ACCESS_TOKEN_DAYS = 30
+REFRESH_TOKEN_DAYS = 180
+
+
+def _token_for(user, v24_client=False):
     payload = {
         # PyJWT 2.8+ «sub» را فقط رشته می‌پذیرد؛ موقع خواندن به int برمی‌گردد.
-        # No "exp": user login tokens are temporarily unlimited.
         "sub": str(user.id),
     }
+    if v24_client:
+        # نسخه‌ی ۲۴/وب: توکن دسترسی ۳۰ روزه با claim ver=24 تا
+        # require_auth فقط انقضای همین نسل را اعمال کند و توکن‌های
+        # قدیمی (بدون exp یا حتی منقضی‌شده‌ی فعلی) مثل امروز قبول شوند.
+        now = datetime.datetime.utcnow()
+        payload["ver"] = 24
+        payload["iat"] = now
+        payload["exp"] = now + datetime.timedelta(days=ACCESS_TOKEN_DAYS)
+    # مشتری قدیمی بدون app_version_code: بدون exp، دقیقاً مثل امروز.
     return jwt.encode(payload, current_app.config["SECRET_KEY"], algorithm="HS256")
+
+
+def _refresh_token_hash(raw):
+    return hashlib.sha256(str(raw).encode("utf-8")).hexdigest()
+
+
+def _issue_refresh_token(user):
+    """توکن تازه‌سازی تصادفی تازه؛ فقط هش SHA256 و انقضای ۱۸۰ روزه
+    روی کاربر می‌نشیند (commit با فراخواننده است). توکن قبلی با
+    همین جایگزینی بی‌اعتبار می‌شود (چرخش)."""
+    raw = secrets.token_urlsafe(48)
+    user.refresh_token_hash = _refresh_token_hash(raw)
+    user.refresh_token_expires_at = datetime.datetime.utcnow() + datetime.timedelta(
+        days=REFRESH_TOKEN_DAYS
+    )
+    return raw
+
+
+def _login_response(user, is_new, body):
+    """پاسخ مشترک ورود OTP/بازار (افزایشی): token/is_new مثل قبل،
+    به‌علاوه refresh_token و وضعیت پاکت هدیه و entry_gift_enabled."""
+    refresh_token = _issue_refresh_token(user)
+    db.session.commit()
+    return jsonify(
+        {
+            "token": _token_for(user, _is_v24_client(body)),
+            "is_new": is_new,
+            "refresh_token": refresh_token,
+            "welcome_packet": _welcome_packet_state(user),
+            "entry_gift_enabled": _entry_gift_enabled(),
+        }
+    )
+
+
+def _decode_user_token(tok):
+    """payload توکن کاربر یا None؛ امضا همیشه بررسی می‌شود.
+
+    انقضا فقط برای توکن‌های ver>=24 اعمال می‌شود: توکن قدیمی بدون
+    exp و توکن‌های قدیمی منقضی‌شده‌ی فعلی همچنان قبول‌اند، توکن
+    ادمین (admin) همیشه رد است.
+    """
+    try:
+        data = jwt.decode(
+            tok,
+            current_app.config["SECRET_KEY"],
+            algorithms=["HS256"],
+            options={"verify_exp": False},
+        )
+    except Exception:
+        return None
+    if data.get("admin"):
+        return None
+    try:
+        ver = int(data.get("ver") or 0)
+    except (TypeError, ValueError):
+        ver = 0
+    if ver >= 24:
+        exp = data.get("exp")
+        if exp is not None:
+            try:
+                expired = float(exp) <= datetime.datetime.now(
+                    datetime.timezone.utc
+                ).timestamp()
+            except (TypeError, ValueError):
+                expired = True
+            if expired:
+                return None
+    return data
 
 
 def require_auth(f):
@@ -270,13 +446,10 @@ def require_auth(f):
         auth = request.headers.get("Authorization", "")
         if not auth.startswith("Bearer "):
             return jsonify({"error": "unauthorized"}), 401
+        data = _decode_user_token(auth[7:])
+        if data is None:
+            return jsonify({"error": "unauthorized"}), 401
         try:
-            data = jwt.decode(
-                auth[7:],
-                current_app.config["SECRET_KEY"],
-                algorithms=["HS256"],
-                options={"verify_exp": False},
-            )
             user_id = int(data["sub"])
         except Exception:
             return jsonify({"error": "unauthorized"}), 401
@@ -294,13 +467,10 @@ def _optional_user_id():
     auth = request.headers.get("Authorization", "")
     if not auth.startswith("Bearer "):
         return None
+    data = _decode_user_token(auth[7:])
+    if data is None:
+        return None
     try:
-        data = jwt.decode(
-            auth[7:],
-            current_app.config["SECRET_KEY"],
-            algorithms=["HS256"],
-            options={"verify_exp": False},
-        )
         return int(data["sub"])
     except Exception:
         return None
@@ -418,6 +588,7 @@ def otp_verify():
             free_image_credits=1 if gift else 0,
             free_voice_credits=0,
             store=_valid_store(body),
+            welcome_packet_eligible=_welcome_eligible_for_new_user(body),
         )
         db.session.add(user)
     else:
@@ -425,8 +596,7 @@ def otp_verify():
         if store:
             user.store = store
     user.last_login_at = datetime.datetime.utcnow()
-    db.session.commit()
-    return jsonify({"token": _token_for(user), "is_new": is_new})
+    return _login_response(user, is_new, body)
 
 
 @auth_bp.post("/auth/bazaar")
@@ -459,6 +629,7 @@ def bazaar_login():
             free_image_credits=1 if gift else 0,
             free_voice_credits=0,
             store=_valid_store(body),
+            welcome_packet_eligible=_welcome_eligible_for_new_user(body),
         )
         db.session.add(user)
     else:
@@ -466,8 +637,7 @@ def bazaar_login():
         if store:
             user.store = store
     user.last_login_at = datetime.datetime.utcnow()
-    db.session.commit()
-    return jsonify({"token": _token_for(user), "is_new": is_new})
+    return _login_response(user, is_new, body)
 
 
 @auth_bp.post("/auth/bazaar/link")
@@ -507,7 +677,164 @@ def me():
         masked = f"{m[:1]}***{m[-2:]}"
     else:
         masked = "***"
-    return jsonify({"mobile_masked": masked})
+    return jsonify(
+        {
+            "mobile_masked": masked,
+            # نسخه‌ی ۲۴ (افزایشی): وضعیت پاکت هدیه + موجودی سکه و
+            # اعتبار عکس رایگان؛ کلیدهای قبلی سر جایشان‌اند.
+            "welcome_packet": _welcome_packet_state(g.user),
+            "balance": coins_svc.get_balance(g.user),
+            "free_image_credits": g.user.free_image_credits,
+            "entry_gift_enabled": _entry_gift_enabled(),
+        }
+    )
+
+
+@auth_bp.post("/auth/refresh")
+def auth_refresh():
+    """تازه‌سازی توکن (نسخه‌ی ۲۴): refresh معتبر و منقضی‌نشده →
+    توکن دسترسی تازه (ver=24، ‏۳۰ روزه) + refresh چرخشی تازه.
+    توکن قبلی با چرخش بی‌اعتبار می‌شود؛ UPDATE مشروط روی هش قبلی
+    جلوی برنده‌شدن دو تازه‌سازی هم‌زمان با یک توکن را می‌گیرد."""
+    body = request.json or {}
+    raw = body.get("refresh_token")
+    if not isinstance(raw, str) or not raw.strip():
+        return jsonify({"error": "refresh_token required"}), 400
+    old_hash = _refresh_token_hash(raw.strip())
+    user = AppUser.query.filter_by(refresh_token_hash=old_hash).first()
+    now = datetime.datetime.utcnow()
+    if (
+        user is None
+        or user.status != "active"
+        or user.refresh_token_expires_at is None
+        or user.refresh_token_expires_at <= now
+    ):
+        return jsonify({"error": "invalid_refresh_token"}), 401
+    new_raw = secrets.token_urlsafe(48)
+    rows = (
+        AppUser.query.filter(
+            AppUser.id == user.id,
+            AppUser.refresh_token_hash == old_hash,
+        ).update(
+            {
+                AppUser.refresh_token_hash: _refresh_token_hash(new_raw),
+                AppUser.refresh_token_expires_at: now
+                + datetime.timedelta(days=REFRESH_TOKEN_DAYS),
+            },
+            synchronize_session=False,
+        )
+    )
+    if not rows:
+        db.session.rollback()
+        return jsonify({"error": "invalid_refresh_token"}), 401
+    db.session.commit()
+    db.session.expire(user)
+    return jsonify(
+        {
+            "token": _token_for(user, v24_client=True),
+            "refresh_token": new_raw,
+            "is_new": False,
+            "welcome_packet": _welcome_packet_state(user),
+            "entry_gift_enabled": _entry_gift_enabled(),
+        }
+    )
+
+
+@auth_bp.post("/me/welcome-packet/claim")
+@require_auth
+def claim_welcome_packet():
+    """گرفتن پاکت هدیه‌ی خوش‌آمد (نسخه‌ی ۲۴)؛ دقیقاً یک بار.
+
+    فقط eligible و گرفته‌نشده، وقتی تنظیم فعال و سکه مثبت است.
+    claimed_at با UPDATE مشروط اتمیک ست می‌شود و سکه با همان
+    مکانیزم دفتر سکه (credit_coins؛ reason='gift' و
+    ref_type='welcome_gift') در همان تراکنش شارژ می‌شود؛ شکست هر
+    کدام یعنی هیچ سکه‌ای و claimed_at خالی می‌ماند. غیرفعال/صفر/
+    گرفته‌شده/نامشمول خطای روشن می‌گیرد و سکه‌ای نمی‌دهد؛
+    دوباره فعال‌شدن برای گرفته‌نشده کار می‌کند.
+    """
+    user = g.user
+    if user.welcome_packet_claimed_at is not None:
+        return (
+            jsonify(
+                {
+                    "error": "welcome_packet_already_claimed",
+                    "message": "پاکت هدیه قبلاً گرفته شده است.",
+                }
+            ),
+            409,
+        )
+    if not user.welcome_packet_eligible:
+        return (
+            jsonify(
+                {
+                    "error": "welcome_packet_not_eligible",
+                    "message": "این حساب شامل پاکت هدیه نمی‌شود.",
+                }
+            ),
+            403,
+        )
+    if not _welcome_packet_setting_enabled():
+        return (
+            jsonify(
+                {
+                    "error": "welcome_packet_disabled",
+                    "message": "پاکت هدیه در حال حاضر فعال نیست.",
+                }
+            ),
+            403,
+        )
+    coins = _welcome_packet_coins()
+    if coins <= 0:
+        return (
+            jsonify(
+                {
+                    "error": "welcome_packet_not_configured",
+                    "message": "تعداد سکه‌ی پاکت هدیه تنظیم نشده است.",
+                }
+            ),
+            403,
+        )
+    now = datetime.datetime.utcnow()
+    rows = (
+        AppUser.query.filter(
+            AppUser.id == user.id,
+            AppUser.welcome_packet_eligible == True,  # noqa: E712
+            AppUser.welcome_packet_claimed_at.is_(None),
+        ).update(
+            {AppUser.welcome_packet_claimed_at: now},
+            synchronize_session=False,
+        )
+    )
+    if not rows:
+        db.session.rollback()
+        return (
+            jsonify(
+                {
+                    "error": "welcome_packet_already_claimed",
+                    "message": "پاکت هدیه قبلاً گرفته شده است.",
+                }
+            ),
+            409,
+        )
+    try:
+        coins_svc.credit_coins(
+            user, coins, reason="gift", ref_type="welcome_gift", commit=False
+        )
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        raise
+    db.session.expire_all()
+    user = AppUser.query.get(user.id)
+    return jsonify(
+        {
+            "ok": True,
+            "coins": coins,
+            "balance": coins_svc.get_balance(user),
+            "welcome_packet": _welcome_packet_state(user),
+        }
+    )
 
 
 # ---------------- content ----------------
@@ -2036,7 +2363,7 @@ def public_gallery():
 # ---------------- world detail ----------------
 
 
-PUBLIC_SETTINGS = ("about_us", "support_info", "bug_report_info", "bazaar_url", "myket_url", "rules_privacy", "entry_gift_enabled", "promo_modal_title", "promo_modal_body", "promo_modal_show_number", "promo_modal_enabled", "myket_bazaar_login_disabled", "myket_sms_login_disabled", "slot1_ad1_enabled", "slot1_ad1_title", "slot1_ad1_body", "slot1_ad1_bazaar_url", "slot1_ad1_site_url", "slot1_ad1_icon_url", "slot1_ad1_enabled_myket", "slot1_ad2_enabled", "slot1_ad2_title", "slot1_ad2_body", "slot1_ad2_bazaar_url", "slot1_ad2_site_url", "slot1_ad2_icon_url", "slot1_ad2_enabled_myket", "slot1_ad2_image_url", "slot2_enabled", "slot2_enabled_myket", "slot2_adivery_app_id", "slot2_adivery_placement_id", "custom_prompt_improve_enabled")
+PUBLIC_SETTINGS = ("about_us", "support_info", "bug_report_info", "bazaar_url", "myket_url", "rules_privacy", "entry_gift_enabled", "promo_modal_title", "promo_modal_body", "promo_modal_show_number", "promo_modal_enabled", "myket_bazaar_login_disabled", "myket_sms_login_disabled", "slot1_ad1_enabled", "slot1_ad1_title", "slot1_ad1_body", "slot1_ad1_bazaar_url", "slot1_ad1_site_url", "slot1_ad1_icon_url", "slot1_ad1_enabled_myket", "slot1_ad2_enabled", "slot1_ad2_title", "slot1_ad2_body", "slot1_ad2_bazaar_url", "slot1_ad2_site_url", "slot1_ad2_icon_url", "slot1_ad2_enabled_myket", "slot2_enabled", "slot2_enabled_myket", "slot2_adivery_app_id", "slot2_adivery_placement_id", "custom_prompt_improve_enabled", "retention_paid_enabled", "retention_paid_days", "retention_free_enabled", "retention_free_hours", "welcome_packet_enabled", "welcome_packet_coins", "welcome_packet_text")
 
 # پیش‌فرض‌های اسلات‌های تبلیغاتی خانه (v19، item 6): وقتی ادمین هنوز
 # چیزی ذخیره نکرده، اپ همین‌ها را می‌بیند — تبلیغ اول نورا روشن است،
@@ -2096,15 +2423,214 @@ def app_config():
     })
 
 
+# ---------------- باکس و بنر یکپارچه (نسخه‌ی ۲۴) ----------------
+# فهرست واحد promo_items در کلید promo_items_json از app_settings:
+# هر آیتم type='box' یا 'banner' دارد و فعال‌بودنش برای بازار/
+# مایکت/وب جداست. اگر کلید نباشد، فهرست از slot1_ad1/ad2 فعلی
+# ساخته می‌شود (نورا و آویسا؛ وب فقط اولی فعال، مثل امروز) و
+# کلیدهای قدیمی slot1_* دقیقاً مثل امروز برمی‌گردند. اگر کلید
+# باشد، slot1_* برای اپ‌های قدیمی از حداکثر دو باکس اول فهرست
+# (به ترتیب، فعال در بازار یا مایکت) مشتق می‌شود؛ بنرها در legacy
+# نمی‌آیند و باکسِ کمتر از دو یعنی اسلات دوم خالی/خاموش.
+# ستون app_settings.value ‏VARCHAR(500) است و JSON فهرست از آن
+# بزرگ‌تر می‌شود؛ پس مقدار در تکه‌های ۴۵۰ کاراکتری با کلیدهای
+# promo_items_json و promo_items_json__2 و ... ذخیره و هنگام
+# خواندن (عمومی و ادمین) یکپارچه برگردانده می‌شود.
+
+PROMO_ITEMS_KEY = "promo_items_json"
+PROMO_CHUNK_SIZE = 450
+PROMO_ITEM_STRING_FIELDS = (
+    "title",
+    "body",
+    "icon_url",
+    "image_url",
+    "bazaar_url",
+    "site_url",
+    "custom_button_title",
+    "custom_button_url",
+    "button_title",
+    "link_url",
+)
+
+
+def _promo_bool(value):
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value != 0
+    return str(value or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _normalize_promo_item(raw, index):
+    raw = raw if isinstance(raw, dict) else {}
+    try:
+        sort_order = int(raw.get("sort_order"))
+    except (TypeError, ValueError):
+        sort_order = index + 1
+    item_id = raw.get("id")
+    if item_id is None or (isinstance(item_id, str) and not item_id.strip()):
+        item_id = index + 1
+    item = {
+        "id": item_id,
+        "type": "banner" if raw.get("type") == "banner" else "box",
+        "sort_order": sort_order,
+        "enabled_bazaar": _promo_bool(raw.get("enabled_bazaar")),
+        "enabled_myket": _promo_bool(raw.get("enabled_myket")),
+        "enabled_web": _promo_bool(raw.get("enabled_web")),
+    }
+    for field in PROMO_ITEM_STRING_FIELDS:
+        value = raw.get(field)
+        item[field] = "" if value is None else str(value)
+    return item
+
+
+def _normalize_promo_items(raw_list):
+    items = [
+        _normalize_promo_item(raw, i) for i, raw in enumerate(raw_list or [])
+    ]
+    return [
+        item
+        for _, item in sorted(
+            enumerate(items), key=lambda pair: (pair[1]["sort_order"], pair[0])
+        )
+    ]
+
+
+def _promo_items_raw_value():
+    """مقدار یکپارچه‌ی promo_items_json (با تکه‌ها) یا None اگر کلید نیست."""
+    row = AppSetting.query.get(PROMO_ITEMS_KEY)
+    if row is None:
+        return None
+    parts = [row.value or ""]
+    index = 2
+    while True:
+        chunk = AppSetting.query.get(f"{PROMO_ITEMS_KEY}__{index}")
+        if chunk is None:
+            break
+        parts.append(chunk.value or "")
+        index += 1
+    return "".join(parts)
+
+
+def _store_promo_items_json(value):
+    """ذخیره‌ی promo_items_json در تکه‌های زیر سقف VARCHAR(500).
+
+    commit با فراخواننده است؛ تکه‌های اضافه‌ی ذخیره‌ی قبلی پاک
+    می‌شوند تا مقدار کوتاه‌تر، دمِ مقدار قبلی را نگه ندارد.
+    """
+    value = value or ""
+    chunks = [
+        value[i : i + PROMO_CHUNK_SIZE]
+        for i in range(0, len(value), PROMO_CHUNK_SIZE)
+    ] or [""]
+    for i, chunk in enumerate(chunks):
+        key = PROMO_ITEMS_KEY if i == 0 else f"{PROMO_ITEMS_KEY}__{i + 1}"
+        row = AppSetting.query.get(key)
+        if row is None:
+            db.session.add(AppSetting(key=key, value=chunk))
+        else:
+            row.value = chunk
+    index = len(chunks) + 1
+    while True:
+        stale = AppSetting.query.get(f"{PROMO_ITEMS_KEY}__{index}")
+        if stale is None:
+            break
+        db.session.delete(stale)
+        index += 1
+
+
+def _legacy_promo_items(settings):
+    """ساخت فهرست از slot1_ad1/ad2 فعلی (وقتی promo_items_json نیست)."""
+    items = []
+    for n in (1, 2):
+        prefix = f"slot1_ad{n}_"
+        items.append(
+            _normalize_promo_item(
+                {
+                    "id": n,
+                    "type": "box",
+                    "sort_order": n,
+                    "enabled_bazaar": _promo_bool(
+                        settings.get(prefix + "enabled")
+                    ),
+                    "enabled_myket": _promo_bool(
+                        settings.get(prefix + "enabled_myket")
+                    ),
+                    # وب مثل امروز فقط باکس اول را می‌بیند.
+                    "enabled_web": n == 1,
+                    "title": settings.get(prefix + "title", ""),
+                    "body": settings.get(prefix + "body", ""),
+                    "icon_url": settings.get(prefix + "icon_url", ""),
+                    "bazaar_url": settings.get(prefix + "bazaar_url", ""),
+                    "site_url": settings.get(prefix + "site_url", ""),
+                },
+                n - 1,
+            )
+        )
+    return items
+
+
+def _promo_items(settings):
+    """(promo_items, از_کلید_ذخیره‌شده_آمد؟)؛ JSON خراب/خالی یعنی
+    نبودن کلید و برگشت به ساخت از slotهای فعلی."""
+    raw = _promo_items_raw_value()
+    if raw is not None and raw.strip() != "":
+        try:
+            parsed = json.loads(raw)
+        except (TypeError, ValueError):
+            parsed = None
+        if isinstance(parsed, list):
+            return _normalize_promo_items(parsed), True
+    return _legacy_promo_items(settings), False
+
+
+def _legacy_slot_settings_from_promo(items):
+    """slot1_* برای اپ‌های قدیمی از حداکثر دو باکس اول فهرست
+    (به ترتیب، فعال در بازار یا مایکت)؛ بنر هرگز در legacy نیست."""
+    boxes = [
+        item
+        for item in items
+        if item["type"] == "box"
+        and (item["enabled_bazaar"] or item["enabled_myket"])
+    ][:2]
+    out = {}
+    for n in (1, 2):
+        prefix = f"slot1_ad{n}_"
+        if n <= len(boxes):
+            box = boxes[n - 1]
+            out[prefix + "enabled"] = "1" if box["enabled_bazaar"] else "0"
+            out[prefix + "enabled_myket"] = "1" if box["enabled_myket"] else "0"
+            out[prefix + "title"] = box["title"]
+            out[prefix + "body"] = box["body"]
+            out[prefix + "bazaar_url"] = box["bazaar_url"]
+            out[prefix + "site_url"] = box["site_url"]
+            out[prefix + "icon_url"] = box["icon_url"]
+        else:
+            out[prefix + "enabled"] = "0"
+            out[prefix + "enabled_myket"] = "0"
+            out[prefix + "title"] = ""
+            out[prefix + "body"] = ""
+            out[prefix + "bazaar_url"] = ""
+            out[prefix + "site_url"] = ""
+            out[prefix + "icon_url"] = ""
+    return out
+
+
 @content_bp.get("/app/settings")
 def public_app_settings():
     """تنظیمات عمومی اپ (درباره ما، پشتیبانی، لینک‌ها) — بدون احراز هویت،
-    فقط کلیدهای سفید؛ هیچ رازی از app_settings بیرون نمی‌آید."""
+    فقط کلیدهای سفید؛ هیچ رازی از app_settings بیرون نمی‌آید.
+    نسخه‌ی ۲۴: تنظیمات حذف/پاکت با پیش‌فرض امن + promo_items
+    یکپارچه (و slot1_* قدیمی، مشتق از همان فهرست وقتی ذخیره شده)."""
     rows = AppSetting.query.filter(AppSetting.key.in_(PUBLIC_SETTINGS)).all()
     out = {r.key: r.value for r in rows}
-    return jsonify(
-        {k: out.get(k, AD_SLOT_DEFAULTS.get(k, "")) for k in PUBLIC_SETTINGS}
-    )
+    defaults = {**AD_SLOT_DEFAULTS, **V24_SETTING_DEFAULTS}
+    result = {k: out.get(k, defaults.get(k, "")) for k in PUBLIC_SETTINGS}
+    items, from_stored = _promo_items(result)
+    if from_stored:
+        result.update(_legacy_slot_settings_from_promo(items))
+    result["promo_items"] = items
+    return jsonify(result)
 
 
 @content_bp.get("/worlds/<int:world_id>")
@@ -4624,7 +5150,15 @@ def admin_delete_category(category_id):
 @require_admin
 def admin_list_settings():
     rows = AppSetting.query.order_by(AppSetting.key).all()
-    return jsonify([{"key": r.key, "value": r.value} for r in rows])
+    out = []
+    for r in rows:
+        # تکه‌های promo_items_json جدا نشان داده نمی‌شوند؛ خود کلید
+        # با مقدار یکپارچه برمی‌گردد (سقف VARCHAR(500) ستون value).
+        if re.fullmatch(r"promo_items_json__\d+", r.key or ""):
+            continue
+        value = _promo_items_raw_value() if r.key == PROMO_ITEMS_KEY else r.value
+        out.append({"key": r.key, "value": value})
+    return jsonify(out)
 
 
 @admin_bp.patch("/admin/settings")
@@ -4712,6 +5246,67 @@ def admin_update_settings():
         if version < 0:
             return jsonify({"error": f"{body['key']} must be >= 0"}), 400
         body["value"] = str(version)
+    if body["key"] == PROMO_ITEMS_KEY:
+        # فهرست یکپارچه‌ی باکس/بنر (نسخه‌ی ۲۴): فقط JSONِ لیست؛
+        # نرمال و در تکه‌های زیر سقف ستون ذخیره می‌شود.
+        raw = body["value"]
+        if isinstance(raw, list):
+            parsed = raw
+        else:
+            try:
+                parsed = json.loads(str(raw))
+            except (TypeError, ValueError):
+                return jsonify({"error": "promo_items_json must be a JSON list"}), 400
+        if not isinstance(parsed, list) or not all(
+            isinstance(item, dict) for item in parsed
+        ):
+            return jsonify({"error": "promo_items_json must be a JSON list"}), 400
+        value = json.dumps(
+            _normalize_promo_items(parsed), ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        _store_promo_items_json(value)
+        db.session.commit()
+        return jsonify({"key": PROMO_ITEMS_KEY, "value": value})
+    if body["key"] in (
+        "retention_paid_enabled",
+        "retention_free_enabled",
+        "welcome_packet_enabled",
+    ):
+        raw = body["value"]
+        if isinstance(raw, bool):
+            body["value"] = "1" if raw else "0"
+        elif str(raw).strip().lower() in ("1", "true", "yes", "on"):
+            body["value"] = "1"
+        elif str(raw).strip().lower() in ("0", "false", "no", "off"):
+            body["value"] = "0"
+        else:
+            return jsonify({"error": f"{body['key']} must be 0 or 1"}), 400
+    if body["key"] in (
+        "retention_paid_days",
+        "retention_free_hours",
+        "welcome_packet_coins",
+    ):
+        raw = str(body["value"]).strip()
+        if raw == "" and body["key"] == "welcome_packet_coins":
+            # سکه‌ی پاکت پیش‌فرض ثابت ندارد؛ خالی یعنی تنظیم‌نشده.
+            body["value"] = ""
+        else:
+            try:
+                number = int(raw)
+            except (TypeError, ValueError):
+                return jsonify(
+                    {"error": f"{body['key']} must be an integer >= 0"}
+                ), 400
+            if number < 0:
+                return jsonify(
+                    {"error": f"{body['key']} must be an integer >= 0"}
+                ), 400
+            body["value"] = str(number)
+    if body["key"] == "welcome_packet_text":
+        if len(str(body["value"])) > 500:
+            return jsonify({"error": "welcome_packet_text is too long"}), 400
+        body["value"] = str(body["value"])
     row = AppSetting.query.get(body["key"])
     if row:
         row.value = str(body["value"])
@@ -5826,9 +6421,6 @@ def admin_upload_ad_icon():
     ad = (request.form.get("ad") or "").strip()
     if ad not in ("1", "2"):
         return jsonify({"error": "ad must be 1 or 2"}), 400
-    kind = (request.form.get("kind") or "icon").strip()
-    if kind not in ("icon", "image") or (kind == "image" and ad != "2"):
-        return jsonify({"error": "kind must be icon, or image for ad 2"}), 400
     f = request.files.get("file")
     if not f or not f.filename:
         return jsonify({"error": "file required"}), 400
@@ -5836,21 +6428,20 @@ def admin_upload_ad_icon():
     if ext not in AD_ICON_EXTS or (f.mimetype or "") not in AD_ICON_MIMES:
         return jsonify({"error": "only png/jpg/webp images allowed"}), 400
     data = f.read()
-    max_bytes = 5 * 1024 * 1024 if kind == "image" else AD_ICON_MAX_BYTES
-    if len(data) > max_bytes:
-        return jsonify({"error": "file too large"}), 400
-    filename = f"slot1-ad{ad}-{kind}.{ext}"
+    if len(data) > AD_ICON_MAX_BYTES:
+        return jsonify({"error": "file too large (max 2MB)"}), 400
+    filename = f"slot1-ad{ad}-icon.{ext}"
     dest_dir = os.path.join(current_app.static_folder, "ad-icons")
     os.makedirs(dest_dir, exist_ok=True)
     for old in os.listdir(dest_dir):
-        if old.startswith(f"slot1-ad{ad}-{kind}.") and old != filename:
+        if old.startswith(f"slot1-ad{ad}-icon.") and old != filename:
             try:
                 os.remove(os.path.join(dest_dir, old))
             except OSError:
                 pass
     with open(os.path.join(dest_dir, filename), "wb") as fh:
         fh.write(data)
-    key = f"slot1_ad{ad}_{kind}_url"
+    key = f"slot1_ad{ad}_icon_url"
     url = AD_ICON_BASE_URL + "/" + filename
     row = AppSetting.query.get(key)
     if row:
@@ -5898,6 +6489,36 @@ def admin_delete_ad_icon():
         db.session.add(row)
     db.session.commit()
     return jsonify({"deleted": deleted})
+
+
+PROMO_IMAGE_MAX_BYTES = 5 * 1024 * 1024
+
+
+@admin_bp.post("/admin/promo-image")
+@require_admin
+def admin_upload_promo_image():
+    """آپلود عکس بنر/آیکون باکس و عکس پوش (نسخه‌ی ۲۴).
+
+    فایل با نام یکتا در static/ad-icons ذخیره و URL عمومی برگردانده
+    می‌شود؛ ادمین همان URL را در آیتم promo یا فیلد عکس اعلان
+    می‌گذارد. این فایل کاربر نیست و static/uploads دست نمی‌خورد.
+    """
+    f = request.files.get("file")
+    if not f or not f.filename:
+        return jsonify({"error": "file required"}), 400
+    ext = f.filename.rsplit(".", 1)[-1].lower() if "." in f.filename else ""
+    if ext not in AD_ICON_EXTS or (f.mimetype or "") not in AD_ICON_MIMES:
+        return jsonify({"error": "only png/jpg/webp images allowed"}), 400
+    data = f.read()
+    if len(data) > PROMO_IMAGE_MAX_BYTES:
+        return jsonify({"error": "file too large (max 5MB)"}), 400
+    filename = f"promo-{uuid.uuid4().hex}.{ext}"
+    dest_dir = os.path.join(current_app.static_folder, "ad-icons")
+    os.makedirs(dest_dir, exist_ok=True)
+    with open(os.path.join(dest_dir, filename), "wb") as fh:
+        fh.write(data)
+    url = AD_ICON_BASE_URL + "/" + filename
+    return jsonify({"url": url, "image_url": url, "icon_url": url})
 
 
 # ---------------- admin: announcements + push notifications ----------------
@@ -5967,6 +6588,7 @@ def _notification_send_admin(row):
         "title": row.title,
         "body": row.body,
         "target_user_id": row.target_user_id,
+        "image_url": getattr(row, "image_url", None),
         "total": row.total,
         "sent": row.sent,
         "failed": row.failed,
@@ -5995,6 +6617,19 @@ def admin_send_notification():
     text = (body.get("body") or "").strip()
     if not title or not text:
         return jsonify({"error": "title and body required"}), 400
+    # نسخه‌ی ۲۴: عکس اختیاری پوش. در ردیف ارسال ذخیره می‌شود و
+    # سرویس FCM هنگام ارسال (send_push_multicast با image_url)
+    # آن را در data.image_url و notification.image می‌گذارد؛
+    # بدون عکس رفتار فعلی است.
+    raw_image = body.get("image_url")
+    image_url = raw_image.strip() if isinstance(raw_image, str) else ""
+    if raw_image is not None and not isinstance(raw_image, str):
+        return jsonify({"error": "image_url must be a string"}), 400
+    if image_url and (
+        len(image_url) > 500
+        or not image_url.startswith(("https://", "http://", "/static/"))
+    ):
+        return jsonify({"error": "image_url invalid"}), 400
     # مثل قبل: اگر FCM پیکربندی نشده، همان‌جا ۵۰۳ بده، نه بعد از صف.
     try:
         fcm_svc.ensure_configured()
@@ -6036,6 +6671,7 @@ def admin_send_notification():
         title=title,
         body=text,
         target_user_id=target_user_id,
+        image_url=image_url or None,
         total=total,
         status="queued",
     )
@@ -6056,7 +6692,17 @@ def admin_send_notification():
         row.finished_at = datetime.datetime.utcnow()
         db.session.commit()
         return jsonify({"error": "fcm send failed"}), 502
-    return jsonify({"job_id": job_id, "status": "queued", "total": total}), 202
+    return (
+        jsonify(
+            {
+                "job_id": job_id,
+                "status": "queued",
+                "total": total,
+                "image_url": image_url or None,
+            }
+        ),
+        202,
+    )
 
 
 @admin_bp.get("/admin/notifications/<job_id>")

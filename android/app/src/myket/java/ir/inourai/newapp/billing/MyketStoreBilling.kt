@@ -9,6 +9,7 @@ import ir.myket.billingclient.IabHelper
 import ir.myket.billingclient.util.IabResult
 import ir.myket.billingclient.util.Inventory
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
@@ -109,8 +110,8 @@ class MyketStoreBilling(
         return null
     }
 
-    /** موجودی استور (خریدهای مصرف‌نشده) را می‌خواند. */
-    private suspend fun queryInventory(context: Context): Inventory {
+    /** یک بار queryInventoryAsync مایکت (خریدهای مصرف‌نشده). */
+    private suspend fun queryInventoryOnce(context: Context): Inventory {
         val h = ensureConnected(context)
         return suspendCancellableCoroutine { cont ->
             h.queryInventoryAsync(true, null) { result, inventory ->
@@ -121,6 +122,31 @@ class MyketStoreBilling(
                 }
             }
         }
+    }
+
+    /** v24: موجودی استور (خریدهای مصرف‌نشده) با تلاش دوباره — طبق
+     *  مستندات مایکت queryInventory همه‌ی خریدهای مصرف‌نشده را
+     *  برمی‌گرداند و بازیابی بعد از بسته‌شدن/خطا باید همان‌ها را
+     *  وریفای و consume کند؛ query ناموفق تا ۳ بار با مکث پلکانی
+     *  (۱ و ۲ ثانیه) تکرار می‌شود و بعد خطا پرتاب می‌شود. */
+    private suspend fun queryInventory(context: Context): Inventory {
+        var lastFailure: Exception? = null
+        for (attempt in 1..3) {
+            try {
+                return queryInventoryOnce(context)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                lastFailure = e
+                Log.w(
+                    "ChehreSazBilling",
+                    "Myket queryInventory attempt $attempt/3 failed",
+                    e,
+                )
+                if (attempt < 3) delay(attempt * 1000L)
+            }
+        }
+        throw lastFailure ?: RuntimeException("Myket queryInventory failed")
     }
 
     /** خرید یک SKU از راه Myket SDK؛ برمی‌گرداند OwnedPurchase، یا null
@@ -181,7 +207,9 @@ class MyketStoreBilling(
      *  query در مسیر بازیابی یعنی «چیزی برای بازیابی نیست» —
      *  فهرست خالی برمی‌گردد و هیچ بنری نمی‌آید. خرید واقعی از این
      *  مسیر نمی‌گذرد (launchPurchaseFlow) و consume هم query خودش
-     *  را دارد، پس این بلعیدن فقط مال بازیابی است. */
+     *  را دارد، پس این بلعیدن فقط مال بازیابی است.
+     *  v24: پیش از این نتیجه، queryInventory سه بار با مکث تلاش
+     *  می‌شود تا خطای گذرا خرید واقعی را گم نکند. */
     override suspend fun getOwnedPurchases(context: Context): List<OwnedPurchase> {
         return try {
             queryInventory(context).allPurchases.map {

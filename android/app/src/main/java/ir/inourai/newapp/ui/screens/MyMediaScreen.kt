@@ -47,6 +47,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import ir.inourai.newapp.data.Api
+import ir.inourai.newapp.data.RetentionLabels
+import ir.inourai.newapp.data.retentionLabels
 import ir.inourai.newapp.data.GenerationStatus
 import ir.inourai.newapp.data.LikedGeneration
 import ir.inourai.newapp.data.Session
@@ -67,6 +69,9 @@ fun MyMediaScreen(
     var liked by remember { mutableStateOf<List<LikedGeneration>>(emptyList()) }
     var submitted by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var notice by remember { mutableStateOf<String?>(null) }
+    // v24: برچسب‌های نگهداری از تنظیمات عمومی (ساعت رایگان/روز
+    // پولی)؛ تا خوانده نشده‌اند هیچ برچسبی نمی‌آید.
+    var retention by remember { mutableStateOf(RetentionLabels(null, null)) }
     val scope = rememberCoroutineScope()
     val loggedIn = Session.token != null
 
@@ -92,6 +97,10 @@ fun MyMediaScreen(
             }
             try {
                 submitted = Api.service.myGallery().mapNotNull { it.generation_id }.toSet()
+            } catch (_: Exception) {
+            }
+            try {
+                retention = retentionLabels(Api.service.publicSettings())
             } catch (_: Exception) {
             }
         }
@@ -252,12 +261,13 @@ fun MyMediaScreen(
                                 onClick = item.world_id?.let { id -> { onWorld(id) } },
                             )
                         }
-                        // v13: اعلان ۲۴ ساعته زیر هر تصویر رایگان؛ پولی هیچ اعلانی نمی‌گیرد.
-                        // تب لایک in_gallery ندارد (از /generations/mine نمی‌آید)؛ اصلاح
-                        // v14 فقط برای تب «تصاویر من» است.
-                        if (item.is_free) {
+                        // v24: برچسب نگهداری رایگان از تنظیمات زیر هر
+                        // تصویر رایگان؛ حذف رایگان غیرفعال/صفر یعنی
+                        // هیچ برچسبی. تب لایک in_gallery ندارد.
+                        val freeLabel = retention.free
+                        if (item.is_free && freeLabel != null) {
                             Text(
-                                "هدیه را دانلود کن؛ فقط ۲۴ ساعت می‌ماند",
+                                freeLabel,
                                 color = themed(Color(0xFFB7791F), Color(0xFFE8B84B)),
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
@@ -343,10 +353,20 @@ fun MyMediaScreen(
                             onClick = item.world_id?.let { id -> { onWorld(id) } },
                         )
                     }
-                    // v14: اعلان ۲۴ ساعته فقط زیر تصویر رایگانِ بیرون از نگارخانه؛ پولی و گالری‌دار هیچ اعلانی نمی‌گیرند.
-                    if (item.is_free && !item.in_gallery) {
+                    // v24: برچسب نگهداری از تنظیمات زیر هر تصویر
+                    // بیرون از نگارخانه — رایگان با ساعت و پولی با
+                    // روز؛ هر کدام غیرفعال/صفر باشد برچسبش نمی‌آید
+                    // و هر دو غیرفعال یعنی هیچ برچسبی.
+                    val retentionLabel = if (item.in_gallery) {
+                        null
+                    } else if (item.is_free) {
+                        retention.free
+                    } else {
+                        retention.paid
+                    }
+                    if (retentionLabel != null) {
                         Text(
-                            "هدیه را دانلود کن؛ فقط ۲۴ ساعت می‌ماند",
+                            retentionLabel,
                             color = themed(Color(0xFFB7791F), Color(0xFFE8B84B)),
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,

@@ -65,12 +65,33 @@ object Session {
         }
     }
 
+    /** v24: توکن تازه‌سازی نشست — کنار توکن اصلی نگه داشته می‌شود؛
+     *  interceptor روی ۴۰۱ با همین توکن تازه می‌گیرد. */
+    var refreshToken: String?
+        get() = if (::prefs.isInitialized) prefs.getString("refresh_token", null) else null
+        set(value) {
+            if (::prefs.isInitialized) {
+                prefs.edit().putString("refresh_token", value).apply()
+            }
+        }
+
     fun logout() {
-        prefs.edit().remove("token").remove("user_id").apply()
+        // v24: خروج هر دو توکن را پاک می‌کند.
+        prefs.edit().remove("token").remove("refresh_token").remove("user_id").apply()
+        justRegistered = false
+        loginWelcomePacket = null
+        loginEntryGiftEnabled = null
+        BalanceStore.clear()
     }
 
     /** تازه ثبت‌نام کرده (برای توست هدیه‌ی ورود)؛ فقط در حافظه است. */
     var justRegistered: Boolean = false
+
+    /** v24: وضعیت پاکت هدیه و عکس هدیه از پاسخ ورود — برای مودال
+     *  اولین ورود؛ وضعیت ماندگار از auth/me خوانده می‌شود. فقط در
+     *  حافظه است. */
+    var loginWelcomePacket: WelcomePacket? = null
+    var loginEntryGiftEnabled: Boolean? = null
 
     /** v18 (9): شماره‌ی نمایشِ پرومویی که کاربر دیده (همان
      *  SharedPreferences توکن)؛ مودال وقتی نشان داده می‌شود که شماره‌ی

@@ -34,4 +34,9 @@ object BalanceStore {
     fun updateCoins(coins: Int) {
         this.coins = coins
     }
+
+    /** v24: خروج از حساب — موجودی کاربر قبلی روی نشان سکه نماند. */
+    fun clear() {
+        coins = null
+    }
 }

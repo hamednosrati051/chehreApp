@@ -3,6 +3,7 @@ import ir.inourai.newapp.ui.theme.themed
 
 import ir.inourai.newapp.billing.StoreConfig
 import ir.inourai.newapp.data.PublicSettings
+import ir.inourai.newapp.data.retentionLabels
 import ir.inourai.newapp.data.friendlyGenerationError
 import android.app.NotificationManager
 import android.content.Context
@@ -194,13 +195,13 @@ fun ResultScreen(genId: Long, fresh: Boolean, swipeIds: List<Long>? = null, onBa
         }
     }
     // v17 (S2): تنظیمات عمومی برای لینک استور در شیت امتیاز.
+    // v24: برچسب نگهداری هم از همین تنظیمات می‌آید، پس همیشه
+    // خوانده می‌شود (نه فقط صفحه‌ی تازه‌ساخته‌شده).
     var pubSettings by remember { mutableStateOf(PublicSettings()) }
-    LaunchedEffect(fresh, status, outputUrl) {
-        if (fresh && status == "done" && outputUrl != null) {
-            try {
-                pubSettings = Api.service.publicSettings()
-            } catch (_: Exception) {
-            }
+    LaunchedEffect(Unit) {
+        try {
+            pubSettings = Api.service.publicSettings()
+        } catch (_: Exception) {
         }
     }
     val likedIds by ImageLikes.ids
@@ -582,14 +583,15 @@ fun ResultScreen(genId: Long, fresh: Boolean, swipeIds: List<Long>? = null, onBa
                 }
             }
         }
-        // v13: اعلان ۲۴ ساعته — فقط برای تصویرهای رایگان (هدیه)؛
-        // تصویر پولی هیچ اعلانی نمی‌گیرد. اگر API هنوز is_free
-        // نفرستد، پیام هدیه‌ی نسخه‌ی ۱۲ جایگزین است.
-        // v17 (S1): مثل «تصاویر من» (v14) — تصویرِ در نگارخانه هیچ
-        // اعلانی نمی‌گیرد.
-        if (outputUrl != null && (isFree || showGiftNudge) && !inGallery) {
+        // v24: برچسب نگهداری رایگان از تنظیمات — فقط تصویر رایگانِ
+        // بیرون از نگارخانه؛ حذف رایگان غیرفعال/صفر یعنی هیچ
+        // برچسبی و متن ثابت قدیمی دیگر نیست.
+        val freeRetentionLabel = retentionLabels(pubSettings).free
+        if (outputUrl != null && (isFree || showGiftNudge) && !inGallery &&
+            freeRetentionLabel != null
+        ) {
             Text(
-                "هدیه را دانلود کن؛ فقط ۲۴ ساعت می‌ماند",
+                freeRetentionLabel,
                 color = Color(0xFFFFC107),
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Bold,

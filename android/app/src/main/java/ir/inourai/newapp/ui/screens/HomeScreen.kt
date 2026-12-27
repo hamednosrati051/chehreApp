@@ -12,6 +12,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -50,11 +52,13 @@ import androidx.compose.material.icons.rounded.Handyman
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Mosque
 import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.MonetizationOn
 import androidx.compose.material.icons.rounded.MovieCreation
 import androidx.compose.material.icons.rounded.Museum
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Park
 import androidx.compose.material.icons.rounded.Radio
+import androidx.compose.material.icons.rounded.Redeem
 import androidx.compose.material.icons.rounded.RocketLaunch
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SportsEsports
@@ -76,6 +80,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -104,11 +109,16 @@ import ir.inourai.newapp.R
 import ir.inourai.newapp.billing.StoreConfig
 import ir.inourai.newapp.data.Announcement
 import ir.inourai.newapp.data.Api
+import ir.inourai.newapp.data.BalanceStore
 import ir.inourai.newapp.data.Category
 import ir.inourai.newapp.data.Favorites
+import ir.inourai.newapp.data.PromoItem
+import ir.inourai.newapp.data.PublicSettings
 import ir.inourai.newapp.data.Session
 import ir.inourai.newapp.data.Trend
+import ir.inourai.newapp.data.WelcomePacket
 import ir.inourai.newapp.data.World
+import kotlinx.coroutines.launch
 
 /** v19 (6): یک تبلیغِ اسلات ۱ (بنر نورا) — عنوان/متن/لینک بازار/لینک سایت/آدرس آیکون. */
 private data class Slot1Ad(
@@ -140,8 +150,14 @@ private object AdiveryInit {
 /** خانه، هم‌شکل اپ مرجع: سربرگ برند + چیپ دسته‌ها + ردیف ترندها
  *  (کاروسل با نقطه‌ها) + آواتارهای دایره‌ای + شبکه‌ی تازه‌ها. */
 @Composable
-fun HomeScreen(onWorld: (Long) -> Unit, onSearch: () -> Unit) {
+fun HomeScreen(
+    onWorld: (Long) -> Unit,
+    onSearch: () -> Unit,
+    // v24: شیت خرید نشان سکه برای کاربر واردنشده به ورود می‌رود.
+    onLogin: () -> Unit = {},
+) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var worlds by remember { mutableStateOf<List<World>>(emptyList()) }
     var categories by remember { mutableStateOf<List<Category>>(emptyList()) }
     // اعلان‌های داخل اپ (endpoint عمومی؛ خطا یعنی هیچ بنری).
@@ -181,46 +197,47 @@ fun HomeScreen(onWorld: (Long) -> Unit, onSearch: () -> Unit) {
     val slot2OnForStore = if (StoreConfig.STORE_ID == "myket") slot2OnMyket else slot2On
     val slot2Visible = slot2OnForStore &&
         slot2AppId.isNotBlank() && slot2PlacementId.isNotBlank()
-    LaunchedEffect(Unit) {
-        val settings = try {
-            Api.service.publicSettings()
-        } catch (_: Exception) {
-            null
-        }
-        if (Session.justRegistered) {
-            Session.justRegistered = false
-            // نبودن تنظیم یعنی روشن (پیش‌فرض بک‌اند)؛ خطا در خواندن یعنی پاپ‌آپ نشان داده نشود
-            // تا وعده‌ی هدیه‌ای داده نشود که ثبت نشده است.
-            val giftOn = settings?.let { s ->
-                val v = s.entry_gift_enabled
-                v != "0" && !v.equals("false", ignoreCase = true)
-            } ?: false
-            if (giftOn) {
-                showGift = true
-            }
-        }
-        // پرومو: فقط وقتی روشن است و شماره‌ی نمایش سرور از شماره‌ای که
-        // کاربر دیده بزرگ‌تر باشد؛ ویرایش متن با همان شماره دوباره نشان نمی‌دهد.
-        val showNumber = settings?.promo_modal_show_number?.toIntOrNull() ?: 0
-        val promoOn = settings?.promo_modal_enabled?.let { v ->
-            v != "0" && !v.equals("false", ignoreCase = true)
-        } ?: false
-        if (promoOn && showNumber > Session.promoSeenShowNumber) {
-            val title = settings?.promo_modal_title ?: ""
-            val body = settings?.promo_modal_body ?: ""
-            if (title.isNotBlank() || body.isNotBlank()) {
-                promoTitle = title
-                promoBody = body
-                promoShowNumber = showNumber
-                if (showGift) promoPending = true else showPromo = true
-            }
-        }
-        // v19 (6): اسلات‌های تبلیغاتی — همان الگوی پرومو (رشته‌ی «1» یعنی
-        // روشن). هر تبلیغِ روشن با عنوان/متن/لینک‌هایش می‌آید؛ خاموش‌ها
-        // اصلاً در فهرست نیستند، پس بنری هم رندر نمی‌شود.
+    // v24: پاکت هدیه + نشان سکه + پروموی یکپارچه.
+    var welcomePacket by remember { mutableStateOf(Session.loginWelcomePacket) }
+    var packetSettingEnabled by remember { mutableStateOf<Boolean?>(null) }
+    var packetSettingCoins by remember { mutableStateOf<Int?>(null) }
+    var packetSettingText by remember { mutableStateOf<String?>(null) }
+    var promoItems by remember { mutableStateOf<List<PromoItem>>(emptyList()) }
+    // promo_items در پاسخ بود و خالی نبود — وگرنه رفتار قدیمی slot1.
+    var promoItemsFromServer by remember { mutableStateOf(false) }
+    var modalSamples by remember { mutableStateOf(false) }
+    var modalPacket by remember { mutableStateOf(false) }
+    var packetClaiming by remember { mutableStateOf(false) }
+    var packetClaimedMessage by remember { mutableStateOf<String?>(null) }
+    var packetClaimError by remember { mutableStateOf<String?>(null) }
+    var showPacks by remember { mutableStateOf(false) }
+    var homeMessage by remember { mutableStateOf<String?>(null) }
+    // پاکت فقط وقتی eligible و گرفته‌نشده و فعال است (هم وضعیت کاربر
+    // از auth/me و هم تنظیمات)؛ غیرفعال یعنی هیچ‌جا نمی‌آید و فعال
+    // دوباره برای گرفته‌نشده برمی‌گردد (بدون انقضا).
+    val packetShowable = Session.token != null &&
+        welcomePacket?.let { it.eligible && !it.claimed && it.enabled } == true &&
+        packetSettingEnabled != false
+
+    // v24: اعمال تنظیمات عمومی روی حالت خانه (پاکت، پرومو، اسلات‌ها).
+    fun applySettings(settings: PublicSettings?) {
         fun settingOn(v: String?): Boolean {
             return v != null && v != "0" && !v.equals("false", ignoreCase = true)
         }
+        packetSettingEnabled = settings?.welcome_packet_enabled?.let { settingOn(it) }
+        packetSettingCoins = settings?.welcome_packet_coins?.toIntOrNull()
+        packetSettingText = settings?.welcome_packet_text
+        val rawPromo = settings?.promo_items
+        promoItemsFromServer = !rawPromo.isNullOrEmpty()
+        promoItems = rawPromo.orEmpty()
+            .filter { item ->
+                if (StoreConfig.STORE_ID == "myket") {
+                    item.enabled_myket != false
+                } else {
+                    item.enabled_bazaar != false
+                }
+            }
+            .sortedBy { it.sort_order }
         val ads = mutableListOf<Slot1Ad>()
         fun addSlot1Ad(
             enabled: String?,
@@ -241,9 +258,7 @@ fun HomeScreen(onWorld: (Long) -> Unit, onSearch: () -> Unit) {
                 imageUrl = imageUrl ?: "",
             )
         }
-        // v19 (6): فعال‌سازی بنر ۱ و ۲ در مایکت جدا از بازار است —
-        // فلِیور مایکت تاُگل‌های slot1_ad*_enabled_myket (پیش‌فرض
-        // خاموش) و فلِیور بازار تاُگل‌های slot1_ad*_enabled را می‌خواند.
+        // فعال‌سازی بنر ۱ و ۲ در مایکت جدا از بازار است.
         addSlot1Ad(
             if (StoreConfig.STORE_ID == "myket") settings?.slot1_ad1_enabled_myket else settings?.slot1_ad1_enabled,
             settings?.slot1_ad1_title,
@@ -267,6 +282,107 @@ fun HomeScreen(onWorld: (Long) -> Unit, onSearch: () -> Unit) {
         slot2AppId = settings?.slot2_adivery_app_id ?: ""
         slot2PlacementId = settings?.slot2_adivery_placement_id ?: ""
     }
+
+    // v24: موجودی و وضعیت پاکت از auth/me (و موجودی از coins/balance
+    // اگر me عدد نداد)؛ خطا یعنی حالت قبلی می‌ماند.
+    suspend fun refreshMe() {
+        if (Session.token == null) return
+        try {
+            val me = Api.service.me()
+            me.welcome_packet?.let { welcomePacket = it }
+            val coins = me.balanceCoins ?: try {
+                Api.service.balance().coins
+            } catch (_: Exception) {
+                null
+            }
+            coins?.let { BalanceStore.updateCoins(it) }
+        } catch (_: Exception) {
+        }
+    }
+
+    // v24: ضربه روی پاکت — claim صدا زده می‌شود و فقط بعد از موفقیت
+    // سکه می‌نشیند؛ متن تنظیمات با تعداد سکه نشان داده می‌شود.
+    fun claimPacket(fromModal: Boolean) {
+        if (packetClaiming) return
+        packetClaiming = true
+        packetClaimError = null
+        scope.launch {
+            try {
+                val resp = Api.service.claimWelcomePacket()
+                val coins = when {
+                    resp.coins > 0 -> resp.coins
+                    (packetSettingCoins ?: 0) > 0 -> packetSettingCoins!!
+                    else -> welcomePacket?.coins ?: 0
+                }
+                resp.balanceCoins?.let { BalanceStore.updateCoins(it) }
+                    ?: BalanceStore.updateCoins((BalanceStore.coins ?: 0) + coins)
+                welcomePacket = (welcomePacket ?: WelcomePacket(
+                    eligible = true,
+                    enabled = true,
+                )).copy(claimed = true, coins = coins)
+                val message = formatPacketMessage(
+                    packetSettingText ?: welcomePacket?.text,
+                    coins,
+                )
+                if (fromModal) {
+                    packetClaimedMessage = message
+                } else {
+                    homeMessage = message
+                }
+            } catch (_: Exception) {
+                // وضعیت واقعی را از me همگام کن (شاید قبلاً گرفته شده).
+                refreshMe()
+                val msg = "باز کردن پاکت ناموفق بود؛ دوباره تلاش کن"
+                if (fromModal) packetClaimError = msg else homeMessage = msg
+            } finally {
+                packetClaiming = false
+            }
+        }
+    }
+    LaunchedEffect(Unit) {
+        val settings = try {
+            Api.service.publicSettings()
+        } catch (_: Exception) {
+            null
+        }
+        applySettings(settings)
+        refreshMe()
+        // v24: مودال اولین ورود چهارحالته — عکس هدیه و پاکت هر کدام
+        // جدا روشن/خاموش‌اند: هر دو روشن = نمونه‌ها بالا + پاکت کوچک
+        // پایین؛ عکس هدیه خاموش = فقط پاکت؛ پاکت خاموش = فقط
+        // نمونه‌ها؛ هر دو خاموش = مودال نمی‌آید.
+        if (Session.justRegistered) {
+            Session.justRegistered = false
+            val giftOn = settings?.let { s ->
+                val v = s.entry_gift_enabled
+                v != "0" && !v.equals("false", ignoreCase = true)
+            } ?: Session.loginEntryGiftEnabled ?: false
+            val packetOn = Session.token != null &&
+                welcomePacket?.let { it.eligible && !it.claimed && it.enabled } == true &&
+                packetSettingEnabled != false
+            modalSamples = giftOn
+            modalPacket = packetOn
+            if (giftOn || packetOn) {
+                showGift = true
+            }
+        }
+        // پرومو: فقط وقتی روشن است و شماره‌ی نمایش سرور از شماره‌ای که
+        // کاربر دیده بزرگ‌تر باشد؛ ویرایش متن با همان شماره دوباره نشان نمی‌دهد.
+        val showNumber = settings?.promo_modal_show_number?.toIntOrNull() ?: 0
+        val promoOn = settings?.promo_modal_enabled?.let { v ->
+            v != "0" && !v.equals("false", ignoreCase = true)
+        } ?: false
+        if (promoOn && showNumber > Session.promoSeenShowNumber) {
+            val title = settings?.promo_modal_title ?: ""
+            val body = settings?.promo_modal_body ?: ""
+            if (title.isNotBlank() || body.isNotBlank()) {
+                promoTitle = title
+                promoBody = body
+                promoShowNumber = showNumber
+                if (showGift) promoPending = true else showPromo = true
+            }
+        }
+    }
     if (showGift) {
         val dismissGift: () -> Unit = {
             showGift = false
@@ -285,6 +401,7 @@ fun HomeScreen(onWorld: (Long) -> Unit, onSearch: () -> Unit) {
                     modifier = Modifier.fillMaxWidth().padding(20.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
+                    if (modalSamples) {
                     Text(
                         "۱ تصویر رایگان هدیه گرفتید!",
                         fontWeight = FontWeight.Bold,
@@ -356,6 +473,54 @@ fun HomeScreen(onWorld: (Long) -> Unit, onSearch: () -> Unit) {
                         fontWeight = FontWeight.Bold,
                         textAlign = TextAlign.Center,
                     )
+                    }
+                    // v24: پاکت هدیه — هر دو روشن یعنی پاکت کوچک زیر
+                    // نمونه‌ها؛ فقط پاکت یعنی پاکت بزرگ وسط مودال.
+                    // تا ضربه نزده سکه‌ای نیست؛ بعد از موفقیت متن
+                    // تنظیمات با تعداد سکه همین‌جا می‌آید.
+                    if (modalPacket) {
+                        if (modalSamples) Spacer(modifier = Modifier.height(16.dp))
+                        if (!modalSamples) {
+                            Text(
+                                "پاکت هدیه داری!",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 18.sp,
+                                textAlign = TextAlign.Center,
+                            )
+                            Spacer(modifier = Modifier.height(16.dp))
+                        }
+                        val claimedMsg = packetClaimedMessage
+                        if (claimedMsg != null) {
+                            Text(
+                                claimedMsg,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 15.sp,
+                                color = themed(Color(0xFF1B7A3D), Color(0xFF6FCE8F)),
+                                textAlign = TextAlign.Center,
+                            )
+                        } else {
+                            WelcomePacketVisual(
+                                size = if (modalSamples) 64.dp else 110.dp,
+                                claiming = packetClaiming,
+                            ) { claimPacket(fromModal = true) }
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                if (packetClaiming) "در حال باز کردن…" else "برای باز کردن پاکت ضربه بزن",
+                                fontSize = 13.sp,
+                                color = themed(Color.Gray, Color(0xFFAAB4C4)),
+                                textAlign = TextAlign.Center,
+                            )
+                            packetClaimError?.let { err ->
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    err,
+                                    fontSize = 13.sp,
+                                    color = themed(Color(0xFFB00020), Color(0xFFFF8A80)),
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
+                        }
+                    }
                     Spacer(modifier = Modifier.height(16.dp))
                     Button(
                         onClick = dismissGift,
@@ -431,6 +596,15 @@ fun HomeScreen(onWorld: (Long) -> Unit, onSearch: () -> Unit) {
         try {
             announcements = Api.service.announcements()
         } catch (_: Exception) {
+        }
+        // v24: رفرش دستی تنظیمات (پاکت/پرومو) و موجودی/پاکت کاربر را
+        // هم تازه می‌کند — فعال‌شدن دوباره‌ی پاکت همین‌جا دیده می‌شود.
+        if (refreshTick > 0) {
+            try {
+                applySettings(Api.service.publicSettings())
+            } catch (_: Exception) {
+            }
+            refreshMe()
         }
         Favorites.refresh()
     }
@@ -509,6 +683,17 @@ fun HomeScreen(onWorld: (Long) -> Unit, onSearch: () -> Unit) {
         }
     }
 
+    // v24: چرخه‌ی باکس/بنر زیر ترند مناسبت‌ها؛ اگر چنین ترندی در
+    // فهرست رندرشده نیست، زیر اولین ترند (جای قدیمی اسلات ۱).
+    val promoTrendIndex = renderedTrends
+        .indexOfFirst { it.first.name.contains("مناسبت") }
+        .takeIf { it >= 0 } ?: 0
+    val promoVisible = if (promoItemsFromServer) {
+        promoItems.isNotEmpty()
+    } else {
+        slot1Ads.isNotEmpty()
+    }
+
     PullRefreshLayout(onRefresh = { RefreshBus.refresh() }) {
     LazyColumn(
         modifier = Modifier.fillMaxSize().padding(16.dp),
@@ -558,6 +743,45 @@ fun HomeScreen(onWorld: (Long) -> Unit, onSearch: () -> Unit) {
                     color = MaterialTheme.colorScheme.secondary,
                     modifier = Modifier.weight(1f),
                 )
+                // v24: پاکت کوچک کنار نشان سکه — وقتی مودال بدون ضربه
+                // بسته شده (یا پاکت گرفته نشده) این‌جا می‌ماند، بدون
+                // انقضا؛ ضربه رویش claim می‌کند.
+                if (packetShowable && !showGift) {
+                    WelcomePacketVisual(size = 38.dp, claiming = packetClaiming) {
+                        claimPacket(fromModal = false)
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                }
+                // v24: نشان سکه بالای خانه سمت چپ — آیکون سکه +
+                // موجودی (صفر با +)؛ ضربه صفحه‌ی خرید سکه را باز می‌کند.
+                val coinBalance = BalanceStore.coins ?: 0
+                Card(
+                    shape = RoundedCornerShape(50),
+                    colors = CardDefaults.cardColors(
+                        containerColor = themed(Color.White, Color(0xFF1E293B)),
+                    ),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
+                    modifier = Modifier.clickable { showPacks = true },
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    ) {
+                        Icon(
+                            Icons.Rounded.MonetizationOn,
+                            contentDescription = "سکه",
+                            tint = Color(0xFFE8B84B),
+                            modifier = Modifier.size(22.dp),
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            if (coinBalance == 0) "0 +" else "$coinBalance",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp,
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(8.dp))
                 Card(
                     shape = CircleShape,
                     colors = CardDefaults.cardColors(
@@ -585,11 +809,10 @@ fun HomeScreen(onWorld: (Long) -> Unit, onSearch: () -> Unit) {
             // اندازه‌ی دایره از عرض صفحه حساب می‌شود تا روی همه‌ی
             // گوشی‌ها جا شود. انتخاب همان selected قبلی است و
             // فیلتر/ترندها/تازه‌ها دقیقاً مثل قبل کار می‌کنند.
-            val mainCats = MAIN_CATEGORY_KEYS.mapNotNull { (name, slugs) ->
-                categories.firstOrNull {
-                    it.name == name || it.slug.lowercase() in slugs
-                }
-            }
+            // v24: پنج دسته‌ی وسط از ابتدای فهرست دسته‌های API
+            // (مرتب‌شده‌ی سرور)؛ «پیشنهادی» اول و «همه دسته‌ها» آخر
+            // ثابت‌اند.
+            val mainCats = categories.take(5)
             BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
                 val count = mainCats.size + 2
                 val spacing = 8.dp
@@ -637,6 +860,18 @@ fun HomeScreen(onWorld: (Long) -> Unit, onSearch: () -> Unit) {
         // display_type می‌آید: card → کارت مستطیلی، round → آواتار دایره‌ای.
         // علاقه‌مندی‌ها زیر اولین ترند رندرشده می‌آید و اگر هیچ ترندی
         // رندر نشود، بالای بخش‌هاست.
+        if (renderedTrends.isEmpty() && promoVisible) {
+            item {
+                if (promoItemsFromServer) {
+                    PromoItemsCarousel(
+                        items = promoItems,
+                        isMyket = StoreConfig.STORE_ID == "myket",
+                    )
+                } else {
+                    Slot1Ads(ads = slot1Ads, isMyket = StoreConfig.STORE_ID == "myket")
+                }
+            }
+        }
         if (renderedTrends.isEmpty() && favWorlds.isNotEmpty()) {
             item {
                 Text("علاقه‌مندی‌ها", fontWeight = FontWeight.Bold, fontSize = 18.sp)
@@ -758,11 +993,18 @@ fun HomeScreen(onWorld: (Long) -> Unit, onSearch: () -> Unit) {
                         }
                     }
                 }
-                // v19 fix: اسلات ۱ (بنر نورا) زیر اولین ردیف ترند — فقط
-                // وقتی دست‌کم یک تبلیغ روشن است (وگرنه هیچ آیتمی، بدون
-                // فضای خالی). اسلات ۲ همان‌جای قبلی‌اش زیر ردیف سوم می‌ماند.
-                if (slot1Ads.isNotEmpty()) {
-                    item {
+            }
+            // v24: باکس/بنر یکپارچه در همان چرخه زیر ترند مناسبت‌ها؛
+            // promo_items خالی یعنی رفتار قدیمی slot1 در همان جا.
+            // اسلات ۲ همان‌جای قبلی‌اش زیر ردیف سوم می‌ماند.
+            if (index == promoTrendIndex && promoVisible) {
+                item {
+                    if (promoItemsFromServer) {
+                        PromoItemsCarousel(
+                            items = promoItems,
+                            isMyket = StoreConfig.STORE_ID == "myket",
+                        )
+                    } else {
                         Slot1Ads(ads = slot1Ads, isMyket = StoreConfig.STORE_ID == "myket")
                     }
                 }
@@ -801,6 +1043,51 @@ fun HomeScreen(onWorld: (Long) -> Unit, onSearch: () -> Unit) {
             }
         }
     }
+    }
+    // v24: صفحه‌ی خرید سکه از نشان سکه‌ی خانه (همان PacksSheet).
+    if (showPacks) {
+        PacksSheet(
+            onDismiss = { showPacks = false },
+            onPurchased = { scope.launch { refreshMe() } },
+            onError = { homeMessage = it },
+            onLogin = {
+                showPacks = false
+                onLogin()
+            },
+            onGift = { homeMessage = "+$it سکه هدیه گرفتی" },
+        )
+    }
+    // v24: پیام خانه (متن پاکت بعد از گرفتن از نشان کنار سکه، خطا،
+    // هدیه‌ی خرید).
+    homeMessage?.let { msg ->
+        Dialog(onDismissRequest = { homeMessage = null }) {
+            Card(
+                shape = RoundedCornerShape(28.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = themed(Color.White, Color(0xFF1E293B)),
+                ),
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        msg,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp,
+                        textAlign = TextAlign.Center,
+                    )
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Button(
+                        onClick = { homeMessage = null },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(50),
+                    ) {
+                        Text("باشه", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
     }
     // v23: «همه دسته‌ها» — شبکه‌ی تمام‌صفحه‌ی ۴ ستونه‌ی همه‌ی
     // دسته‌ها با آیکون و برچسب؛ ضربه به یک دسته همان انتخاب قبلی
@@ -874,16 +1161,6 @@ fun HomeScreen(onWorld: (Long) -> Unit, onSearch: () -> Unit) {
         }
     }
 }
-
-/** v23: ۵ دسته‌ی اصلی ردیف خانه — تطبیق اول با نام، بعد با slugهای
- *  محتمل؛ دسته‌ای که در پاسخ سرور نباشد در ردیف نمی‌آید. */
-private val MAIN_CATEGORY_KEYS: List<Pair<String, Set<String>>> = listOf(
-    "مناسبت‌ها" to setOf("monasebat", "monasebatha", "occasions", "events"),
-    "ایرانی" to setOf("irani", "iranian", "iran"),
-    "انیمه" to setOf("anime"),
-    "دخترانه" to setOf("dokhtarane", "girls", "girl", "feminine"),
-    "ورزشی" to setOf("varzeshi", "sport", "sports"),
-)
 
 /** v23: آیکون داخلی هر دسته (وقتی ادمین icon_url نداده باشد) —
  *  نزدیک‌ترین آیکون متریال برای هر ۲۳ دسته؛ نام ناشناخته → Category. */
@@ -1145,3 +1422,215 @@ private fun AdiveryBannerSlot(appId: String, placementId: String) {
     }
 }
 
+
+/** v24: متن پاکت بعد از گرفتن — متن تنظیمات با تعداد سکه؛ جای‌نگهدار
+ *  {coins} اگر باشد پر می‌شود، متن خالی یعنی جمله‌ی پیش‌فرض و متن
+ *  بدون عدد یعنی تعداد سکه به آن اضافه می‌شود. */
+private fun formatPacketMessage(text: String?, coins: Int): String {
+    val trimmed = text?.trim().orEmpty()
+    if (trimmed.isEmpty()) return "پاکت هدیه‌ات باز شد؛ $coins سکه گرفتی!"
+    var result = trimmed
+    for (placeholder in listOf("{coins}", "{coin}", "{count}", "{سکه}", "%d")) {
+        result = result.replace(placeholder, coins.toString())
+    }
+    val hasNumber = result.any { it.isDigit() || it in '۰'..'۹' }
+    return if (hasNumber) result else "$result\n$coins سکه به موجودی‌ات اضافه شد"
+}
+
+/** v24: خود پاکت هدیه — پاکت قرمز با نشان طلایی؛ ضربه یعنی claim. */
+@Composable
+private fun WelcomePacketVisual(
+    size: Dp,
+    claiming: Boolean,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .size(size)
+            .clip(RoundedCornerShape(size * 0.22f))
+            .background(
+                Brush.verticalGradient(
+                    listOf(Color(0xFFE53935), Color(0xFFB71C1C)),
+                ),
+            )
+            .border(1.5.dp, Color(0xFFE8B84B), RoundedCornerShape(size * 0.22f))
+            .clickable(enabled = !claiming) { onClick() },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(size * 0.52f)
+                .clip(CircleShape)
+                .background(Color(0xFFE8B84B)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                Icons.Rounded.Redeem,
+                contentDescription = "پاکت هدیه",
+                tint = Color(0xFFB71C1C),
+                modifier = Modifier.size(size * 0.34f),
+            )
+        }
+    }
+}
+
+private fun openPromoUrl(context: Context, url: String?) {
+    if (url.isNullOrBlank()) return
+    try {
+        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+    } catch (_: Exception) {
+    }
+}
+
+/** v24: چرخه‌ی یکپارچه‌ی باکس/بنر — چند آیتم یعنی کاروسل سوایپی
+ *  دستی با نقطه‌ها (بدون پخش خودکار، مثل اسلات ۱ قدیمی)؛ یک آیتم
+ *  یعنی کارت ثابت. آیتم‌ها از قبل مرتب و برای فروشگاه فعلی فعال‌اند. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun PromoItemsCarousel(items: List<PromoItem>, isMyket: Boolean) {
+    if (items.isEmpty()) return
+    if (items.size == 1) {
+        PromoItemCard(item = items[0], isMyket = isMyket)
+        return
+    }
+    val pagerState = rememberPagerState { items.size }
+    Column {
+        HorizontalPager(
+            state = pagerState,
+            modifier = Modifier.fillMaxWidth(),
+        ) { page ->
+            PromoItemCard(item = items[page], isMyket = isMyket)
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Spacer(modifier = Modifier.weight(1f))
+            repeat(items.size) { i ->
+                Box(
+                    modifier = Modifier
+                        .size(if (i == pagerState.currentPage) 8.dp else 6.dp)
+                        .background(
+                            if (i == pagerState.currentPage) MaterialTheme.colorScheme.primary
+                            else themed(Color.LightGray, Color(0xFF4A5568)),
+                            CircleShape,
+                        ),
+                )
+            }
+            Spacer(modifier = Modifier.weight(1f))
+        }
+    }
+}
+
+@Composable
+private fun PromoItemCard(item: PromoItem, isMyket: Boolean) {
+    if (item.type.equals("banner", ignoreCase = true) &&
+        !item.image_url.isNullOrBlank()
+    ) {
+        PromoBanner(item)
+    } else {
+        PromoBox(item, isMyket)
+    }
+}
+
+/** v24: باکس پرومو — آیکون + عنوان + متن + دکمه‌ها: نصب (فقط بازار
+ *  و bazaar_url پر)، سایت (site_url پر) و دکمه‌ی دلخواه (عنوان و
+ *  لینک هر دو پر). */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PromoBox(item: PromoItem, isMyket: Boolean) {
+    val context = LocalContext.current
+    Card(
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = themed(Color.White, Color(0xFF1E293B))),
+        elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top,
+            ) {
+                if (!item.icon_url.isNullOrBlank()) {
+                    AsyncImage(
+                        model = item.icon_url,
+                        contentDescription = null,
+                        modifier = Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)),
+                        contentScale = ContentScale.Crop,
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    if (!item.title.isNullOrBlank()) {
+                        Text(item.title, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        Spacer(modifier = Modifier.height(4.dp))
+                    }
+                    if (!item.body.isNullOrBlank()) {
+                        Text(item.body, fontSize = 14.sp)
+                    }
+                }
+            }
+            val showInstall = !isMyket && !item.bazaar_url.isNullOrBlank()
+            val showSite = !item.site_url.isNullOrBlank()
+            val showCustom = !item.custom_button_title.isNullOrBlank() &&
+                !item.custom_button_url.isNullOrBlank()
+            if (showInstall || showSite || showCustom) {
+                Spacer(modifier = Modifier.height(12.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (showInstall) {
+                        Button(onClick = { openPromoUrl(context, item.bazaar_url) }) {
+                            Text("نصب", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    if (showSite) {
+                        OutlinedButton(onClick = { openPromoUrl(context, item.site_url) }) {
+                            Text("سایت", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    if (showCustom) {
+                        OutlinedButton(
+                            onClick = { openPromoUrl(context, item.custom_button_url) },
+                        ) {
+                            Text(item.custom_button_title!!, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** v24: بنر پرومو — عکس کامل قابل کلیک به link_url؛ دکمه فقط وقتی
+ *  button_title پر است. */
+@Composable
+private fun PromoBanner(item: PromoItem) {
+    val context = LocalContext.current
+    Card(
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = themed(Color.White, Color(0xFF1E293B))),
+        elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Box(modifier = Modifier.fillMaxWidth()) {
+            AsyncImage(
+                model = item.image_url,
+                contentDescription = item.title,
+                modifier = Modifier.fillMaxWidth()
+                    .clickable { openPromoUrl(context, item.link_url) },
+                contentScale = ContentScale.FillWidth,
+            )
+            if (!item.button_title.isNullOrBlank()) {
+                Button(
+                    onClick = { openPromoUrl(context, item.link_url) },
+                    modifier = Modifier.align(Alignment.BottomStart).padding(12.dp),
+                ) {
+                    Text(item.button_title, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}

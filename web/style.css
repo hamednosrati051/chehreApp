@@ -163,3 +163,57 @@ img{display:block}
 
 .ad2promo{display:block;margin-top:14px;border-radius:20px;overflow:hidden;border:1px solid var(--line)}
 .ad2promo img{display:block;width:100%;height:auto}
+
+/* v24: نشان سکه و پاکت کوچک */
+#coin-area{display:inline-flex;align-items:center;gap:8px}
+.coinplus{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;border-radius:50%;background:var(--gold2);color:#241A05;font-size:15px;line-height:1;vertical-align:-3px}
+.packetmini{width:40px;height:40px;border-radius:50%;background:linear-gradient(135deg,#FDE68A,#F59E0B);border:1px solid #E8B84B;font-size:20px;line-height:1;display:flex;align-items:center;justify-content:center;box-shadow:0 2px 8px rgba(201,138,27,.35);animation:packetpulse 2.2s ease-in-out infinite}
+@keyframes packetpulse{0%,100%{transform:scale(1)}50%{transform:scale(1.08)}}
+
+/* v24: ردیف دسته‌ها — پیشنهادی + پنج دسته + همه دسته‌ها */
+.catrow{display:flex;gap:6px;margin-top:14px}
+.catcircle{flex:1;min-width:0;text-align:center;padding:0}
+.catring{display:flex;align-items:center;justify-content:center;width:min(58px,100%);aspect-ratio:1;margin:0 auto;border-radius:50%;background:#F1F3F5;border:2.5px solid transparent;overflow:hidden}
+.catcircle.on .catring{background:#DCE7FF;border-color:#2E5BFF}
+.catring img{width:100%;height:100%;object-fit:cover}
+.caticon{font-size:22px;line-height:1;color:var(--blue)}
+.catlabel{display:block;margin-top:5px;font-size:11.5px;line-height:1.45;font-weight:700;color:#334155;min-height:32px}
+.catcircle.on .catlabel{color:#2E5BFF}
+.allcats{display:grid;grid-template-columns:repeat(4,1fr);gap:16px 8px;margin-top:16px}
+.allcats .catring{width:64px}
+
+/* v24: باکس/بنر یکپارچه promo_items — کاروسل سوایپی با نقطه‌ها */
+.promoslot{margin-top:14px}
+.promocarousel{display:flex;overflow-x:auto;scroll-snap-type:x mandatory;scrollbar-width:none;border-radius:20px}
+.promocarousel::-webkit-scrollbar{display:none}
+.promoslide{flex:0 0 100%;scroll-snap-align:start;display:flex}
+.promoslide>*{flex:1}
+.promodots{display:flex;justify-content:center;gap:6px;margin-top:8px}
+.promodots button{width:6px;height:6px;border-radius:50%;background:#CBD5E1;padding:0}
+.promodots button.on{width:8px;height:8px;background:var(--blue)}
+.promobox{background:#fff;border:1px solid var(--line);border-radius:20px;padding:15px 16px;box-shadow:0 4px 14px rgba(22,35,63,.06)}
+.promobox-main{display:flex;gap:12px;align-items:flex-start}
+.promobox-main img{width:48px;height:48px;border-radius:13px;object-fit:cover;flex:none}
+.promobox-main b{font-size:16px;display:block}
+.promobox-main p{color:var(--mut);font-size:13.5px;line-height:1.85;margin-top:3px}
+.promobanner{background:#fff;border:1px solid var(--line);border-radius:20px;overflow:hidden;box-shadow:0 4px 14px rgba(22,35,63,.06)}
+.promobanner img{display:block;width:100%;height:auto}
+.promobanner .promobtns{padding:12px 16px 15px}
+.promobtns{display:flex;gap:9px;margin-top:13px}
+.promobanner .promobtns{margin-top:0}
+.promobtn{flex:1;text-align:center;border:2px solid var(--blue);color:var(--blue);background:#fff;font-weight:700;font-size:15px;border-radius:13px;padding:10px 6px;text-decoration:none}
+.promobtn.fill{background:var(--blue);color:#fff}
+
+/* v24: پاکت هدیه در مودال */
+.welcomepacket{display:block;width:100%;margin-top:16px;background:linear-gradient(160deg,#FFF7E0,#FDE9B8);border:2px dashed #E8B84B;border-radius:20px;padding:18px 16px 15px;text-align:center;color:var(--ink)}
+.welcomepacket .packetenv{display:block;font-size:62px;line-height:1.15}
+.welcomepacket b{display:block;font-size:19px;margin-top:4px}
+.welcomepacket p{color:#7C5A10!important;font-size:14.5px;line-height:1.9;margin-top:5px}
+.welcomepacket .packetcoins{display:inline-block;margin-top:9px;background:linear-gradient(135deg,var(--gold2),var(--gold));color:#fff;border-radius:999px;padding:4px 18px;font-weight:700;font-size:16px}
+.welcomepacket small{display:block;color:#92700F;font-size:13px;margin-top:9px}
+.welcomepacket:disabled{opacity:.65}
+.welcomepacket.opening .packetenv{animation:packetpulse .7s ease-in-out infinite}
+.packetdone{font-size:54px;line-height:1.2}
+
+/* v24: برچسب نگهداری زیر تصاویر من */
+.retention{padding:0 12px 11px;margin-top:-6px;color:#94A3B8;font-size:12px;font-weight:700}

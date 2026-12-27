@@ -1,8 +1,13 @@
-"""پاکسازی دوره‌ای عکس‌های هدیه‌ی منقضی‌شده (نسخه‌ی ۱۳).
+"""پاکسازی دوره‌ای عکس‌های منقضی‌شده (نسخه‌ی ۱۳؛ تنظیمات نسخه‌ی ۲۴).
 
-قانون (تصمیم حامد، ۲۰۲۶-۱۱-۰۹): عکس‌های پولی برای همیشه می‌مانند؛
-عکس‌های هدیه (رایگان) حداکثر ۲۴ ساعت بعد از تکمیل روی سرور می‌مانند
-و بعد حذف می‌شوند (فقط کپی سرور؛ کپی دانلودشده‌ی گوشی می‌ماند).
+قانون فعلی/پیش‌فرض امن: عکس‌های پولی برای همیشه می‌مانند
+(retention_paid_enabled خاموش و retention_paid_days صفر) و
+عکس‌های هدیه (رایگان) با retention_free_enabled روشن و
+retention_free_hours=۶، شش ساعت بعد از تکمیل حذف می‌شوند (فقط
+کپی سرور؛ کپی دانلودشده‌ی گوشی می‌ماند). ادمین می‌تواند هر دو
+بخش را جدا روشن/خاموش و روز/ساعت را عوض کند؛ صفر یا خاموش در هر
+بخش یعنی هیچ حذفی در همان بخش. عکس پولیِ گالری‌دار هرگز حذف
+نمی‌شود.
 
 تشخیص رایگان/پولی از روی دفتر سکه است (همان قانونی که
 refund_reservation و لیست تولیدهای ادمین استفاده می‌کنند):
@@ -34,7 +39,7 @@ import os
 from urllib.parse import urlparse
 
 from flask import current_app
-from sqlalchemy import and_, or_
+from sqlalchemy import and_, exists, or_
 
 from ..extensions import db
 from ..models import (
@@ -75,6 +80,43 @@ def _read_cutoff():
     return dt
 
 
+def _setting_value(key):
+    row = AppSetting.query.get(key)
+    return None if row is None else str(row.value or "").strip()
+
+
+def _setting_bool(key, default):
+    raw = _setting_value(key)
+    if raw is None or raw == "":
+        return default
+    return raw.lower() in ("1", "true", "yes", "on")
+
+
+def _setting_int(key, default):
+    raw = _setting_value(key)
+    if raw is None:
+        return default
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        # مقدار ناخوانا = صفر = هیچ حذف در آن بخش (fail-safe).
+        return 0
+
+
+def _retention_settings():
+    """(free_enabled, free_hours, paid_enabled, paid_days) نسخه‌ی ۲۴.
+
+    نبودن کلیدها = رفتار فعلی: رایگان روشن با ۶ ساعت، پولی خاموش
+    با صفر روز. مقدار صریح صفر/منفی/ناخوانا یعنی آن بخش حذف ندارد.
+    """
+    return (
+        _setting_bool("retention_free_enabled", True),
+        _setting_int("retention_free_hours", 6),
+        _setting_bool("retention_paid_enabled", False),
+        _setting_int("retention_paid_days", 0),
+    )
+
+
 def _local_upload_path(output_url):
     """مسیر امن فایل محلی زیر static/uploads، یا None اگر URL محلی نباشد.
 
@@ -101,165 +143,199 @@ def _local_upload_path(output_url):
 
 
 def cleanup_expired_free_images():
-    """یک دور پاکسازی؛ دیکشنری شمارنده‌ها برمی‌گرداند.
+    """یک دور پاکسازی (کرون ساعتی)؛ دیکشنری شمارنده‌ها برمی‌گرداند.
 
-    دو فاز، هر دو فقط برای عکس‌های رایگان (بدون سطر spend):
-    - فاز گالری: ردیف نگارخانه‌ی pending که بیش از ۲۴ ساعت از
-      ثبتش (created_at) گذشته، یا rejected که بیش از ۲۴ ساعت از
-      رد شدنش (reviewed_at) گذشته → فایل حذف + output_url خالی +
-      ردیف نگارخانه حذف می‌شود. approvedها و paidها هرگز لمس نمی‌شوند.
-    - فاز ۲۴ ساعته: تصویر done با خروجی، تکمیل‌شده بیش از ۲۴ ساعت
-      پیش و بعد از برش → فایل حذف + output_url خالی؛ رکورد می‌ماند.
-      ردیف نگارخانه‌دار رد می‌شود (فایلش هنوز لازم است).
-    examined/deleted/skipped = فاز ۲۴ ساعته؛ gallery_* = فاز گالری.
+    سه فاز، با تنظیمات نسخه‌ی ۲۴:
+    - گالری رایگان: ردیف نگارخانه‌ی pending/rejected قدیمی‌تر از
+      TTL رایگان → فایل حذف + output_url خالی + ردیف نگارخانه حذف.
+      approvedها و paidها هرگز.
+    - رایگان: تصویر done بدون سطر spend، تکمیل‌شده قدیمی‌تر از
+      TTL رایگان و بعد از برش استقرار (cutoff؛ نبودنش fail-safe
+      است و هیچ حذف رایگانی انجام نمی‌شود) → فایل حذف +
+      output_url خالی؛ رکورد می‌ماند. ردیف نگارخانه‌دار رد می‌شود.
+    - پولی: فقط وقتی retention_paid_enabled روشن و
+      retention_paid_days>0 است؛ تصویر done دارای سطر spend و
+      قدیمی‌تر از آن روز، بدون ردیف گالری → فایل محلی حذف +
+      output_url خالی. گالری‌دارها هرگز؛ cutoff روی پولی اعمال
+      نمی‌شود (فقط fail-safe رایگان است).
+    خاموش یا صفر در هر بخش یعنی هیچ حذف در همان بخش.
+    examined/deleted/skipped = فاز رایگان؛ gallery_* = فاز گالری؛
+    paid_* = فاز پولی. کلیدهای قبلی همه سر جایشان‌اند.
     """
     cutoff = _read_cutoff()
-    if cutoff is None:
-        return {
-            "examined": 0,
-            "deleted": 0,
-            "skipped": 0,
-            "cutoff": None,
-            "gallery_examined": 0,
-            "gallery_deleted": 0,
-            "gallery_skipped": 0,
-        }
+    free_enabled, free_hours, paid_enabled, paid_days = _retention_settings()
+    free_active = bool(free_enabled and free_hours > 0 and cutoff is not None)
+    paid_active = bool(paid_enabled and paid_days > 0)
     now = datetime.datetime.utcnow()
-    threshold = now - FREE_TTL
-    # --- فاز ۱: نگارخانه (pending بیش از ۲۴ ساعت از ثبت / rejected
-    # بیش از ۲۴ ساعت از رد). فقط رایگان؛ paid هرگز.
-    gallery_rows = (
-        db.session.query(AppGallery, AppGeneration)
-        .join(AppGeneration, AppGallery.generation_id == AppGeneration.id)
-        .filter(
-            AppGeneration.kind == "image",
-            AppGeneration.status == "done",
-            or_(
-                and_(
-                    AppGallery.status == "pending",
-                    AppGallery.created_at < threshold,
-                ),
-                and_(
-                    AppGallery.status == "rejected",
-                    AppGallery.reviewed_at.isnot(None),
-                    AppGallery.reviewed_at < threshold,
-                ),
-            ),
-        )
-        .order_by(AppGallery.id)
-        .all()
-    )
-    gallery_examined = len(gallery_rows)
-    gallery_deleted = 0
-    gallery_skipped = 0
-    if gallery_rows:
-        gallery_gen_ids = [gen.id for _, gen in gallery_rows]
-        gallery_spent_ids = {
-            row[0]
-            for row in db.session.query(AppCoinLedger.ref_id)
+    gallery_examined = gallery_deleted = gallery_skipped = 0
+    examined = deleted = skipped = 0
+    paid_examined = paid_deleted = paid_skipped = 0
+
+    if free_active:
+        threshold = now - datetime.timedelta(hours=free_hours)
+        # --- فاز ۱: نگارخانه‌ی رایگان (pending از ثبت / rejected از رد) ---
+        gallery_rows = (
+            db.session.query(AppGallery, AppGeneration)
+            .join(AppGeneration, AppGallery.generation_id == AppGeneration.id)
             .filter(
-                AppCoinLedger.ref_type == "generation",
-                AppCoinLedger.ref_id.in_(gallery_gen_ids),
-                AppCoinLedger.reason == "spend",
+                AppGeneration.kind == "image",
+                AppGeneration.status == "done",
+                or_(
+                    and_(
+                        AppGallery.status == "pending",
+                        AppGallery.created_at < threshold,
+                    ),
+                    and_(
+                        AppGallery.status == "rejected",
+                        AppGallery.reviewed_at.isnot(None),
+                        AppGallery.reviewed_at < threshold,
+                    ),
+                ),
             )
+            .order_by(AppGallery.id)
             .all()
-        }
-        for grow, gen in gallery_rows:
-            if gen.id in gallery_spent_ids:
-                # پولی: هرگز لمس نمی‌شود.
-                gallery_skipped += 1
-                continue
-            if gen.output_url is None:
-                # فایل از قبل رفته؛ فقط ردیف نگارخانه حذف می‌شود.
+        )
+        gallery_examined = len(gallery_rows)
+        if gallery_rows:
+            gallery_gen_ids = [gen.id for _, gen in gallery_rows]
+            gallery_spent_ids = {
+                row[0]
+                for row in db.session.query(AppCoinLedger.ref_id)
+                .filter(
+                    AppCoinLedger.ref_type == "generation",
+                    AppCoinLedger.ref_id.in_(gallery_gen_ids),
+                    AppCoinLedger.reason == "spend",
+                )
+                .all()
+            }
+            for grow, gen in gallery_rows:
+                if gen.id in gallery_spent_ids:
+                    # پولی: در فاز گالری رایگان هرگز لمس نمی‌شود.
+                    gallery_skipped += 1
+                    continue
+                if gen.output_url is None:
+                    # فایل از قبل رفته؛ فقط ردیف نگارخانه حذف می‌شود.
+                    db.session.delete(grow)
+                    gallery_deleted += 1
+                    continue
+                path = _local_upload_path(gen.output_url)
+                if path is None:
+                    # فایل محلی نیست (مثلاً S3)؛ URL و ردیف دست نمی‌خورند.
+                    gallery_skipped += 1
+                    continue
+                if os.path.exists(path):
+                    os.unlink(path)
+                gen.output_url = None
                 db.session.delete(grow)
                 gallery_deleted += 1
-                continue
-            path = _local_upload_path(gen.output_url)
-            if path is None:
-                # فایل محلی نیست (مثلاً S3)؛ URL و ردیف دست نمی‌خورند.
-                gallery_skipped += 1
-                continue
-            if os.path.exists(path):
-                os.unlink(path)
-            gen.output_url = None
-            db.session.delete(grow)
-            gallery_deleted += 1
-        db.session.commit()
-    # --- فاز ۲: قانون ۲۴ ساعته (مثل قبل) ---
-    candidates = (
-        AppGeneration.query.filter(
-            AppGeneration.kind == "image",
-            AppGeneration.status == "done",
-            AppGeneration.output_url.isnot(None),
-            AppGeneration.completed_at.isnot(None),
-            AppGeneration.completed_at < threshold,
-            AppGeneration.completed_at > cutoff,
+            db.session.commit()
+        # --- فاز ۲: رایگان‌های قدیمی‌تر از TTL و بعد از برش ---
+        candidates = (
+            AppGeneration.query.filter(
+                AppGeneration.kind == "image",
+                AppGeneration.status == "done",
+                AppGeneration.output_url.isnot(None),
+                AppGeneration.completed_at.isnot(None),
+                AppGeneration.completed_at < threshold,
+                AppGeneration.completed_at > cutoff,
+            )
+            .order_by(AppGeneration.id)
+            .all()
         )
-        .order_by(AppGeneration.id)
-        .all()
-    )
-    examined = len(candidates)
-    if not examined:
-        return {
-            "examined": 0,
-            "deleted": 0,
-            "skipped": 0,
-            "cutoff": cutoff.isoformat(),
-            "gallery_examined": gallery_examined,
-            "gallery_deleted": gallery_deleted,
-            "gallery_skipped": gallery_skipped,
-        }
-    gen_ids = [g.id for g in candidates]
-    # پولی‌ها: یک پرس‌وجوی IN برای سطرهای spend (مثل admin_list_generations).
-    spent_ids = {
-        row[0]
-        for row in db.session.query(AppCoinLedger.ref_id)
-        .filter(
-            AppCoinLedger.ref_type == "generation",
-            AppCoinLedger.ref_id.in_(gen_ids),
-            AppCoinLedger.reason == "spend",
+        examined = len(candidates)
+        if examined:
+            gen_ids = [g.id for g in candidates]
+            spent_ids = {
+                row[0]
+                for row in db.session.query(AppCoinLedger.ref_id)
+                .filter(
+                    AppCoinLedger.ref_type == "generation",
+                    AppCoinLedger.ref_id.in_(gen_ids),
+                    AppCoinLedger.reason == "spend",
+                )
+                .all()
+            }
+            gallery_ids = {
+                row[0]
+                for row in db.session.query(AppGallery.generation_id)
+                .filter(AppGallery.generation_id.in_(gen_ids))
+                .all()
+            }
+            for gen in candidates:
+                if gen.id in spent_ids:
+                    # پولی: فاز رایگان هرگز لمسش نمی‌کند (فاز پولی جدا).
+                    skipped += 1
+                    continue
+                if gen.id in gallery_ids:
+                    skipped += 1
+                    continue
+                path = _local_upload_path(gen.output_url)
+                if path is None:
+                    skipped += 1
+                    continue
+                if os.path.exists(path):
+                    os.unlink(path)
+                gen.output_url = None
+                deleted += 1
+            db.session.commit()
+
+    if paid_active:
+        # --- فاز ۳: پولی‌های قدیمی‌تر از retention_paid_days ---
+        paid_threshold = now - datetime.timedelta(days=paid_days)
+        paid_candidates = (
+            AppGeneration.query.filter(
+                AppGeneration.kind == "image",
+                AppGeneration.status == "done",
+                AppGeneration.output_url.isnot(None),
+                AppGeneration.completed_at.isnot(None),
+                AppGeneration.completed_at < paid_threshold,
+                exists().where(
+                    and_(
+                        AppCoinLedger.ref_type == "generation",
+                        AppCoinLedger.ref_id == AppGeneration.id,
+                        AppCoinLedger.reason == "spend",
+                    )
+                ),
+            )
+            .order_by(AppGeneration.id)
+            .all()
         )
-        .all()
-    }
-    # منتشرشده در نگارخانه: یک پرس‌وجوی IN برای کل دور.
-    gallery_ids = {
-        row[0]
-        for row in db.session.query(AppGallery.generation_id)
-        .filter(AppGallery.generation_id.in_(gen_ids))
-        .all()
-    }
-    deleted = 0
-    skipped = 0
-    for gen in candidates:
-        if gen.id in spent_ids:
-            # پولی: هرگز لمس نمی‌شود.
-            skipped += 1
-            continue
-        if gen.id in gallery_ids:
-            # در نگارخانه است: فایلش هنوز لازم است.
-            skipped += 1
-            continue
-        path = _local_upload_path(gen.output_url)
-        if path is None:
-            # فایل محلی نیست (مثلاً S3)؛ بدون حذف فیزیکی، URL را هم
-            # خالی نکن چون فایل هنوز سر جایش است.
-            skipped += 1
-            continue
-        if os.path.exists(path):
-            os.unlink(path)
-        # فایل اگر از قبل رفته باشد هم URL خالی می‌شود تا تصویر
-        # منقضی از «تصاویر من» ناپدید شود؛ رکورد می‌ماند.
-        gen.output_url = None
-        deleted += 1
-    db.session.commit()
+        paid_examined = len(paid_candidates)
+        if paid_examined:
+            paid_ids = [g.id for g in paid_candidates]
+            paid_gallery_ids = {
+                row[0]
+                for row in db.session.query(AppGallery.generation_id)
+                .filter(AppGallery.generation_id.in_(paid_ids))
+                .all()
+            }
+            for gen in paid_candidates:
+                if gen.id in paid_gallery_ids:
+                    # گالری‌دار هرگز حذف نمی‌شود.
+                    paid_skipped += 1
+                    continue
+                path = _local_upload_path(gen.output_url)
+                if path is None:
+                    # فایل محلی نیست؛ URL هم خالی نمی‌شود.
+                    paid_skipped += 1
+                    continue
+                if os.path.exists(path):
+                    os.unlink(path)
+                gen.output_url = None
+                paid_deleted += 1
+            db.session.commit()
+
     return {
         "examined": examined,
         "deleted": deleted,
         "skipped": skipped,
-        "cutoff": cutoff.isoformat(),
+        "cutoff": cutoff.isoformat() if cutoff is not None else None,
         "gallery_examined": gallery_examined,
         "gallery_deleted": gallery_deleted,
         "gallery_skipped": gallery_skipped,
+        "paid_examined": paid_examined,
+        "paid_deleted": paid_deleted,
+        "paid_skipped": paid_skipped,
     }
 
 

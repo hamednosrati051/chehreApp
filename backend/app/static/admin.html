@@ -400,6 +400,21 @@
       <label><input type="checkbox" id="s-gift"> هدیه‌ی ورود برای کاربران جدید (فعال = کاربر جدید ۱ تصویر هدیه می‌گیرد؛ غیرفعال = کاربر جدید هدیه نمی‌گیرد)</label>
       <button>ذخیره هدیه‌ی ورود</button>
     </form>
+    <form class="grid" onsubmit="saveRetentionSettings(event)">
+      <h3 style="margin:0;">حذف خودکار عکس‌ها (نسخه‌ی ۲۴)</h3>
+      <label><input type="checkbox" id="s-retention-paid-enabled"> حذف عکس پولی فعال باشد (غیرفعال یا روز صفر = عکس پولی حذف نمی‌شود؛ عکس گالری‌دار هرگز حذف نمی‌شود)</label>
+      <label>حذف عکس پولی بعد از چند روز؟ <input id="s-retention-paid-days" type="number" min="0" step="1" placeholder="۰ یعنی حذف نمی‌شود"></label>
+      <label><input type="checkbox" id="s-retention-free-enabled" checked> حذف عکس رایگان/هدیه فعال باشد (غیرفعال یا ساعت صفر = عکس رایگان حذف نمی‌شود)</label>
+      <label>حذف عکس رایگان بعد از چند ساعت؟ <input id="s-retention-free-hours" type="number" min="0" step="1" placeholder="پیش‌فرض فعلی: ۶ ساعت"></label>
+      <button>ذخیره حذف خودکار عکس‌ها</button>
+    </form>
+    <form class="grid" onsubmit="saveWelcomePacketSettings(event)">
+      <h3 style="margin:0;">پاکت هدیه‌ی خوش‌آمد (نسخه‌ی ۲۴)</h3>
+      <label><input type="checkbox" id="s-welcome-packet-enabled"> پاکت هدیه فعال باشد (فقط کاربر جدید نسخه‌ی ۲۴/وب که هنگام ثبت‌نام فعال بوده شامل می‌شود)</label>
+      <label>تعداد سکه‌ی پاکت هدیه <input id="s-welcome-packet-coins" type="number" min="0" step="1" placeholder="خالی یعنی تنظیم‌نشده و پاکت داده نمی‌شود"></label>
+      <label>متن پاکت هدیه <textarea id="s-welcome-packet-text" rows="2" placeholder="متنی که همراه پاکت به کاربر نشان داده می‌شود"></textarea></label>
+      <button>ذخیره پاکت هدیه</button>
+    </form>
     <form class="grid" onsubmit="saveImproveToggle(event)">
       <label><input type="checkbox" id="s-improve" checked> بهبود پرامپت فعال (دکمه‌ی «بهبود پرامپت» در عکس سفارشی؛ خاموش = دکمه در اپ دیده نمی‌شود)</label>
       <button>ذخیره بهبود پرامپت</button>
@@ -464,13 +479,6 @@
         <button type="button" onclick="deleteAdIcon(2)">حذف آیکون</button>
         <img id="s1a2-icon-preview" alt="" style="width:44px;height:44px;border-radius:10px;object-fit:cover;display:none;">
       </span>
-      <label>عکس کامل تبلیغ ۲ (در وب تمام‌عرض؛ خالی یعنی بدون عکس کامل)</label>
-      <input id="s1a2-image" placeholder="آدرس عکس کامل تبلیغ ۲" dir="ltr" oninput="showAdImagePreview()">
-      <span style="display:flex;gap:6px;align-items:center;">
-        <input type="file" id="s1a2-image-file" accept="image/png,image/jpeg,image/webp">
-        <button type="button" onclick="uploadAdImage()">آپلود عکس کامل</button>
-        <img id="s1a2-image-preview" alt="" style="width:60px;height:auto;border-radius:10px;display:none;">
-      </span>
       <h4 style="margin:0;">بنر دوم — ادیوری (تبلیغات شخص ثالث)</h4>
       <label><input type="checkbox" id="s2-en"> اسلات ادیوری فعال باشد (بازار)</label>
       <label><input type="checkbox" id="s2-en-myket"> اسلات ادیوری برای مایکت فعال باشد</label>
@@ -479,6 +487,16 @@
       <button>ذخیره اسلات‌های تبلیغاتی</button>
     </form>
     <p class="muted">اسلات خاموش در اپ اصلاً رندر نمی‌شود (نه جای خالی، نه فضای خالی). تبلیغ اول: هر دو روشن باشند کاروسل سوایپی است، یکی روشن باشد تک‌بنر است.</p>
+    <form class="grid" onsubmit="savePromoItems(event)">
+      <h3 style="margin:0;">باکس و بنر یکپارچه (نسخه‌ی ۲۴)</h3>
+      <p class="muted" style="margin:0;">فهرست واحد باکس‌ها و بنرها؛ برای هر آیتم نوع (باکس/بنر)، ترتیب و فعال‌بودن بازار/مایکت/وب جدا تنظیم می‌شود. با ذخیره‌ی این فهرست، باکس‌های اپ‌های قدیمی از حداکثر دو باکس اول فعال در بازار/مایکت ساخته می‌شوند و بنرها فقط در نسخه‌ی جدید/وب می‌آیند.</p>
+      <div id="promo-items-list"></div>
+      <span style="display:flex;gap:6px;flex-wrap:wrap;">
+        <button type="button" onclick="addPromoItem('box')">افزودن باکس</button>
+        <button type="button" onclick="addPromoItem('banner')">افزودن بنر</button>
+        <button>ذخیره باکس و بنر</button>
+      </span>
+    </form>
     <form class="grid" onsubmit="savePublicSettings(event)">
       <textarea id="ps-about" rows="3" placeholder="درباره ما (متن نمایشی در پروفایل)"></textarea>
       <textarea id="ps-support" rows="3" placeholder="پشتیبانی (متن نمایشی در پروفایل)"></textarea>
@@ -513,8 +531,14 @@
     <h3>ارسال پوش‌نوتیفیکیشن</h3>
     <p class="muted">به همه‌ی دستگاه‌های ثبت‌شده فرستاده می‌شود. اگر کلید فایربیس روی سرور پیکربندی نشده باشد، خطای fcm_not_configured می‌گیرید.</p>
     <form class="grid" onsubmit="sendPush(event)">
-      <input id="n-title" placeholder="عنوان" class="full" required>
-      <textarea id="n-body" placeholder="متن پیام" class="full" required></textarea>
+      <label>عنوان اعلان <input id="n-title" placeholder="عنوان" class="full" required></label>
+      <label>متن اعلان <textarea id="n-body" placeholder="متن پیام" class="full" required></textarea></label>
+      <label>عکس اعلان (اختیاری) <input id="n-image" placeholder="آدرس عکس پوش (خالی یعنی بدون عکس)" class="full" dir="ltr" oninput="showPushImagePreview()"></label>
+      <span style="display:flex;gap:6px;align-items:center;">
+        <input type="file" id="n-image-file" accept="image/png,image/jpeg,image/webp">
+        <button type="button" onclick="uploadPushImage()">آپلود عکس اعلان</button>
+        <img id="n-image-preview" alt="" style="width:64px;height:64px;border-radius:10px;object-fit:cover;display:none;">
+      </span>
       <button>ارسال پوش به همه</button>
     </form>
     <form class="grid" onsubmit="sendPushToUser(event)">
@@ -1105,6 +1129,14 @@ async function loadSettings(){ loadPublicSettings(); const ss = await api('/admi
   $('s-myket-sms').checked = gm.myket_sms_login_disabled === '1';
   $('s-minver').value = gm.min_app_version_code || '';
   $('s-myket-minver').value = gm.min_app_version_code_myket || '';
+  // نسخه‌ی ۲۴: نبودن کلید یعنی پیش‌فرض امن سرور.
+  $('s-retention-paid-enabled').checked = gm.retention_paid_enabled === '1';
+  $('s-retention-paid-days').value = gm.retention_paid_days ?? '0';
+  $('s-retention-free-enabled').checked = gm.retention_free_enabled !== '0';
+  $('s-retention-free-hours').value = gm.retention_free_hours ?? '6';
+  $('s-welcome-packet-enabled').checked = gm.welcome_packet_enabled === '1';
+  $('s-welcome-packet-coins').value = gm.welcome_packet_coins || '';
+  $('s-welcome-packet-text').value = gm.welcome_packet_text || '';
   $('s-list').innerHTML = ss.length ? `<table><tr><th>کلید</th><th>مقدار</th></tr>` + ss.map(s => `<tr><td>${esc(s.key)}</td><td>${esc(s.value)}</td></tr>`).join('') + '</table>' : '<p class="muted">تنظیمی نیست.</p>'; }
 async function saveSetting(e){ e.preventDefault(); try { await api('/admin/settings', 'PATCH', {key: $('s-key').value.trim(), value: $('s-val').value.trim()}); setMsg('تنظیم ذخیره شد.', true); loadSettings(); } catch(err){ setMsg(err.message); } }
 async function saveGiftToggle(e){ e.preventDefault(); try { await api('/admin/settings', 'PATCH', {key: 'entry_gift_enabled', value: $('s-gift').checked ? '1' : '0'}); setMsg('تنظیم هدیه‌ی ورود ذخیره شد.', true); loadSettings(); } catch(err){ setMsg(err.message); } }
@@ -1112,6 +1144,19 @@ async function saveImproveToggle(e){ e.preventDefault(); try { await api('/admin
 async function saveSmsToggle(e){ e.preventDefault(); try { await api('/admin/settings', 'PATCH', {key: 'sms_login_disabled', value: $('s-sms').checked ? '1' : '0'}); setMsg('تنظیم ورود با پیامک (بازار) ذخیره شد.', true); loadSettings(); } catch(err){ setMsg(err.message); } }
 async function saveMyketBazaarToggle(e){ e.preventDefault(); try { await api('/admin/settings', 'PATCH', {key: 'myket_bazaar_login_disabled', value: $('s-myket-bazaar').checked ? '1' : '0'}); setMsg('تنظیم ورود با بازار (مایکت) ذخیره شد.', true); loadSettings(); } catch(err){ setMsg(err.message); } }
 async function saveMyketSmsToggle(e){ e.preventDefault(); try { await api('/admin/settings', 'PATCH', {key: 'myket_sms_login_disabled', value: $('s-myket-sms').checked ? '1' : '0'}); setMsg('تنظیم ورود با پیامک (مایکت) ذخیره شد.', true); loadSettings(); } catch(err){ setMsg(err.message); } }
+async function saveRetentionSettings(e){ e.preventDefault(); try {
+  await api('/admin/settings', 'PATCH', {key: 'retention_paid_enabled', value: $('s-retention-paid-enabled').checked ? '1' : '0'});
+  await api('/admin/settings', 'PATCH', {key: 'retention_paid_days', value: $('s-retention-paid-days').value.trim() || '0'});
+  await api('/admin/settings', 'PATCH', {key: 'retention_free_enabled', value: $('s-retention-free-enabled').checked ? '1' : '0'});
+  await api('/admin/settings', 'PATCH', {key: 'retention_free_hours', value: $('s-retention-free-hours').value.trim() || '0'});
+  setMsg('تنظیم حذف خودکار عکس‌ها ذخیره شد.', true); loadSettings();
+} catch(err){ setMsg(err.message); } }
+async function saveWelcomePacketSettings(e){ e.preventDefault(); try {
+  await api('/admin/settings', 'PATCH', {key: 'welcome_packet_enabled', value: $('s-welcome-packet-enabled').checked ? '1' : '0'});
+  await api('/admin/settings', 'PATCH', {key: 'welcome_packet_coins', value: $('s-welcome-packet-coins').value.trim()});
+  await api('/admin/settings', 'PATCH', {key: 'welcome_packet_text', value: $('s-welcome-packet-text').value.trim()});
+  setMsg('تنظیم پاکت هدیه ذخیره شد.', true); loadSettings();
+} catch(err){ setMsg(err.message); } }
 async function saveMinVersion(e){ e.preventDefault(); try { await api('/admin/settings', 'PATCH', {key: 'min_app_version_code', value: $('s-minver').value.trim()}); setMsg('حداقل نسخه (بازار) ذخیره شد.', true); loadSettings(); } catch(err){ setMsg(err.message); } }
 async function saveMyketMinVersion(e){ e.preventDefault(); try { await api('/admin/settings', 'PATCH', {key: 'min_app_version_code_myket', value: $('s-myket-minver').value.trim()}); setMsg('حداقل نسخه (مایکت) ذخیره شد.', true); loadSettings(); } catch(err){ setMsg(err.message); } }
 async function loadBlocklist(){ const f = await api('/admin/prompt-filter'); $('pb-enabled').checked = !!f.enabled;
@@ -1153,17 +1198,6 @@ async function uploadAdIcon(n){ try {
   $('s1a' + n + '-icon').value = j.url; showAdIconPreview(n);
   setMsg('آیکون تبلیغ ' + n + ' آپلود شد.', true);
 } catch(err){ setMsg(err.message); } }
-function showAdImagePreview(){ const u = $('s1a2-image').value.trim(); const im = $('s1a2-image-preview'); if(u){ im.src = u; im.style.display = ''; } else { im.src = ''; im.style.display = 'none'; } }
-async function uploadAdImage(){ try {
-  const file = $('s1a2-image-file').files[0];
-  if(!file){ setMsg('اول یک فایل عکس انتخاب کن.'); return; }
-  const fd = new FormData(); fd.append('ad', '2'); fd.append('kind', 'image'); fd.append('file', file);
-  const r = await fetch('/api/v1/admin/ad-icon', { method: 'POST', headers: {'X-Admin-Token': token()}, body: fd });
-  const j = await r.json().catch(() => ({}));
-  if(!r.ok) throw new Error(j.error || ('خطا ' + r.status));
-  $('s1a2-image').value = j.url; showAdImagePreview();
-  setMsg('عکس کامل تبلیغ ۲ آپلود شد.', true);
-} catch(err){ setMsg(err.message); } }
 async function deleteAdIcon(n){ if(!confirm('آیکون تبلیغ ' + n + ' حذف شود؟')) return; try {
   const r = await fetch('/api/v1/admin/ad-icon?ad=' + n, { method: 'DELETE', headers: {'X-Admin-Token': token()} });
   const j = await r.json().catch(() => ({}));
@@ -1186,13 +1220,109 @@ async function saveAdSlots(e){ e.preventDefault(); try {
   await api('/admin/settings', 'PATCH', {key: 'slot1_ad2_site_url', value: $('s1a2-site').value.trim()});
   await api('/admin/settings', 'PATCH', {key: 'slot1_ad2_icon_url', value: $('s1a2-icon').value.trim()});
   await api('/admin/settings', 'PATCH', {key: 'slot1_ad2_enabled_myket', value: $('s1a2-en-myket').checked ? '1' : '0'});
-  await api('/admin/settings', 'PATCH', {key: 'slot1_ad2_image_url', value: $('s1a2-image').value.trim()});
   await api('/admin/settings', 'PATCH', {key: 'slot2_enabled', value: $('s2-en').checked ? '1' : '0'});
   await api('/admin/settings', 'PATCH', {key: 'slot2_enabled_myket', value: $('s2-en-myket').checked ? '1' : '0'});
   await api('/admin/settings', 'PATCH', {key: 'slot2_adivery_app_id', value: $('s2-appid').value.trim()});
   await api('/admin/settings', 'PATCH', {key: 'slot2_adivery_placement_id', value: $('s2-place').value.trim()});
   setMsg('اسلات‌های تبلیغاتی ذخیره شد.', true); loadSettings();
 } catch(err){ setMsg(err.message); } }
+
+// ---- باکس و بنر یکپارچه (نسخه‌ی ۲۴) ----
+let promoItems = [];
+function blankPromoItem(type){
+  return {id: 'promo-' + Date.now() + '-' + Math.floor(Math.random() * 100000), type: type || 'box',
+    sort_order: promoItems.length + 1, enabled_bazaar: true, enabled_myket: false, enabled_web: false,
+    title: '', body: '', icon_url: '', image_url: '', bazaar_url: '', site_url: '',
+    custom_button_title: '', custom_button_url: '', button_title: '', link_url: ''};
+}
+function derivePromoItemsFromLegacy(m){
+  // همان ساخت سرور وقتی promo_items_json هنوز ذخیره نشده: نورا و
+  // آویسا از slot1_ad1/ad2، وب فقط اولی فعال.
+  const one = (n, defs) => ({id: n, type: 'box', sort_order: n,
+    enabled_bazaar: (m['slot1_ad' + n + '_enabled'] ?? defs.en) === '1',
+    enabled_myket: m['slot1_ad' + n + '_enabled_myket'] === '1',
+    enabled_web: n === 1,
+    title: m['slot1_ad' + n + '_title'] ?? defs.title,
+    body: m['slot1_ad' + n + '_body'] ?? defs.body,
+    icon_url: m['slot1_ad' + n + '_icon_url'] || '', image_url: '',
+    bazaar_url: m['slot1_ad' + n + '_bazaar_url'] ?? defs.bazaar,
+    site_url: m['slot1_ad' + n + '_site_url'] ?? defs.site,
+    custom_button_title: '', custom_button_url: '', button_title: '', link_url: ''});
+  return [one(1, {en: '1', title: 'اپ نورا', body: 'عکس دلخواهت رو بساز یا عکست رو با سلیقه‌ی خودت تغییر بده', bazaar: 'bazaar://details?id=ir.inourai.app', site: 'https://inourai.ir'}),
+          one(2, {en: '0', title: '', body: '', bazaar: '', site: ''})];
+}
+function promoField(idx, field, label, dir){
+  const v = esc(promoItems[idx][field] || '');
+  return `<label>${label} <input data-promo-idx="${idx}" data-promo-field="${field}" value="${v}" ${dir ? 'dir="ltr"' : ''} oninput="promoItemInput(this)"></label>`;
+}
+function renderPromoItems(){
+  const box = $('promo-items-list'); if(!box) return;
+  if(!promoItems.length){ box.innerHTML = '<p class="muted">آیتمی نیست؛ باکس یا بنر اضافه کن.</p>'; return; }
+  box.innerHTML = promoItems.map((it, idx) => {
+    const isBanner = it.type === 'banner';
+    return `<div style="border:1px solid #334155;border-radius:12px;padding:10px;margin:8px 0;display:grid;gap:8px;">
+      <span style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;"><b>${isBanner ? 'بنر' : 'باکس'} ${idx + 1}</b>
+      <label>نوع <select data-promo-idx="${idx}" data-promo-field="type" onchange="promoItemInput(this); renderPromoItems();">
+        <option value="box" ${!isBanner ? 'selected' : ''}>باکس</option>
+        <option value="banner" ${isBanner ? 'selected' : ''}>بنر</option></select></label>
+      <label>ترتیب <input type="number" step="1" style="width:80px;" data-promo-idx="${idx}" data-promo-field="sort_order" value="${esc(it.sort_order)}" oninput="promoItemInput(this)"></label>
+      <button type="button" class="small danger" onclick="removePromoItem(${idx})">حذف آیتم</button></span>
+      <span style="display:flex;gap:12px;flex-wrap:wrap;">
+        <label><input type="checkbox" data-promo-idx="${idx}" data-promo-field="enabled_bazaar" ${it.enabled_bazaar ? 'checked' : ''} onchange="promoItemInput(this)"> فعال در بازار</label>
+        <label><input type="checkbox" data-promo-idx="${idx}" data-promo-field="enabled_myket" ${it.enabled_myket ? 'checked' : ''} onchange="promoItemInput(this)"> فعال در مایکت</label>
+        <label><input type="checkbox" data-promo-idx="${idx}" data-promo-field="enabled_web" ${it.enabled_web ? 'checked' : ''} onchange="promoItemInput(this)"> فعال در وب</label>
+      </span>
+      ${promoField(idx, 'title', 'عنوان')}
+      <label>متن <textarea rows="2" data-promo-idx="${idx}" data-promo-field="body" oninput="promoItemInput(this)">${esc(it.body || '')}</textarea></label>
+      ${isBanner ? `
+        ${promoField(idx, 'image_url', 'آدرس عکس بنر', true)}
+        <span style="display:flex;gap:6px;align-items:center;"><input type="file" id="promo-file-${idx}" accept="image/png,image/jpeg,image/webp">
+        <button type="button" onclick="uploadPromoImage(${idx}, 'image_url')">آپلود عکس بنر</button>
+        ${it.image_url ? `<img src="${esc(it.image_url)}" alt="" style="width:64px;height:64px;border-radius:10px;object-fit:cover;">` : ''}</span>
+        ${promoField(idx, 'button_title', 'عنوان دکمه‌ی بنر')}
+        ${promoField(idx, 'link_url', 'لینک بنر/دکمه', true)}
+      ` : `
+        ${promoField(idx, 'icon_url', 'آدرس آیکون باکس', true)}
+        <span style="display:flex;gap:6px;align-items:center;"><input type="file" id="promo-file-${idx}" accept="image/png,image/jpeg,image/webp">
+        <button type="button" onclick="uploadPromoImage(${idx}, 'icon_url')">آپلود آیکون</button>
+        ${it.icon_url ? `<img src="${esc(it.icon_url)}" alt="" style="width:44px;height:44px;border-radius:10px;object-fit:cover;">` : ''}</span>
+        ${promoField(idx, 'bazaar_url', 'لینک بازار باکس', true)}
+        ${promoField(idx, 'site_url', 'لینک سایت باکس', true)}
+        ${promoField(idx, 'custom_button_title', 'عنوان دکمه‌ی سفارشی')}
+        ${promoField(idx, 'custom_button_url', 'لینک دکمه‌ی سفارشی', true)}
+      `}
+    </div>`;
+  }).join('');
+}
+function promoItemInput(el){
+  const idx = +el.dataset.promoIdx, field = el.dataset.promoField;
+  if(!promoItems[idx]) return;
+  if(el.type === 'checkbox') promoItems[idx][field] = el.checked;
+  else if(field === 'sort_order') promoItems[idx][field] = parseInt(el.value, 10) || 0;
+  else promoItems[idx][field] = el.value;
+}
+function collectPromoItems(){
+  document.querySelectorAll('[data-promo-field]').forEach(el => promoItemInput(el));
+  return promoItems.map(it => ({...it, sort_order: parseInt(it.sort_order, 10) || 0}));
+}
+function addPromoItem(type){ collectPromoItems(); promoItems.push(blankPromoItem(type)); renderPromoItems(); }
+function removePromoItem(idx){ collectPromoItems(); promoItems.splice(idx, 1); renderPromoItems(); }
+async function uploadPromoImage(idx, field){
+  try {
+    collectPromoItems();
+    const file = $('promo-file-' + idx).files[0];
+    if(!file){ setMsg('اول یک فایل عکس انتخاب کن.'); return; }
+    const r = await apiUpload('/admin/promo-image', file);
+    promoItems[idx][field] = r.url; renderPromoItems();
+    setMsg('عکس آپلود شد؛ برای اعمال، «ذخیره باکس و بنر» را بزن.', true);
+  } catch(err){ setMsg(err.message); }
+}
+async function savePromoItems(e){ e.preventDefault(); try {
+  const items = collectPromoItems();
+  await api('/admin/settings', 'PATCH', {key: 'promo_items_json', value: JSON.stringify(items)});
+  setMsg('باکس و بنر ذخیره شد.', true); loadSettings();
+} catch(err){ setMsg(err.message); } }
+
 async function loadPublicSettings(){ try { const ss = await api('/admin/settings');
   const m = {}; ss.forEach(s => m[s.key] = s.value);
   $('ps-about').value = m.about_us || ''; $('ps-support').value = m.support_info || ''; $('ps-bug').value = m.bug_report_info || ''; $('ps-rules').value = m.rules_privacy || ''; $('ps-bazaar').value = m.bazaar_url || ''; $('ps-myket').value = m.myket_url || '';
@@ -1211,11 +1341,15 @@ async function loadPublicSettings(){ try { const ss = await api('/admin/settings
   $('s1a2-title').value = m.slot1_ad2_title || ''; $('s1a2-body').value = m.slot1_ad2_body || '';
   $('s1a2-bazaar').value = m.slot1_ad2_bazaar_url || ''; $('s1a2-site').value = m.slot1_ad2_site_url || '';
   $('s1a2-icon').value = m.slot1_ad2_icon_url || ''; showAdIconPreview(2);
-  $('s1a2-image').value = m.slot1_ad2_image_url || ''; showAdImagePreview();
   $('s2-en').checked = m.slot2_enabled === '1';
   $('s2-en-myket').checked = m.slot2_enabled_myket === '1';
   $('s2-appid').value = m.slot2_adivery_app_id ?? 'ba6b5953-8bbf-46a9-bd80-3e118d14cff5';
   $('s2-place').value = m.slot2_adivery_placement_id ?? 'd7a4eb79-dba7-49ee-ab5f-3225d5aab44b';
+  // باکس و بنر یکپارچه: فهرست ذخیره‌شده، وگرنه ساخت از slotهای فعلی.
+  try { promoItems = m.promo_items_json ? JSON.parse(m.promo_items_json) : derivePromoItemsFromLegacy(m); }
+  catch(_e){ promoItems = derivePromoItemsFromLegacy(m); }
+  if(!Array.isArray(promoItems)) promoItems = derivePromoItemsFromLegacy(m);
+  renderPromoItems();
 } catch(_){} }
 
 async function loadNotifs(){ const rows = await api('/admin/announcements');
@@ -1224,8 +1358,10 @@ async function loadNotifs(){ const rows = await api('/admin/announcements');
 async function saveAnnouncement(e){ e.preventDefault(); try { await api('/admin/announcements', 'POST', {title: $('an-title').value.trim(), body: $('an-body').value.trim(), target_user_id: $('an-target').value.trim() || null}); setMsg('اطلاعیه ساخته شد.', true); $('an-title').value = ''; $('an-body').value = ''; $('an-target').value = ''; loadNotifs(); } catch(err){ setMsg(err.message); } }
 async function toggleAnnouncement(id, on){ try { await api('/admin/announcements/' + id, 'PATCH', {active: on}); loadNotifs(); } catch(err){ setMsg(err.message); } }
 async function delAnnouncement(id){ if(!confirm('اطلاعیه حذف شود؟')) return; try { await api('/admin/announcements/' + id, 'DELETE'); loadNotifs(); } catch(err){ setMsg(err.message); } }
-async function sendPush(e){ e.preventDefault(); try { const r = await api('/admin/notifications/send', 'POST', {title: $('n-title').value.trim(), body: $('n-body').value.trim()}); $('n-result').textContent = 'ارسال در پس‌زمینه شروع شد؛ ' + r.total + ' دستگاه در صف است…'; setMsg('پوش در صف ارسال قرار گرفت.', true); pollPush(r.job_id); loadPushHistory(); } catch(err){ $('n-result').textContent = 'خطا: ' + err.message; setMsg(err.message); } }
-async function sendPushToUser(e){ e.preventDefault(); const uid = parseInt(String($('n-user-id').value).trim(), 10); if(!uid || uid <= 0){ $('n-result').textContent = 'خطا: شناسه کاربر معتبر نیست.'; return; } try { const r = await api('/admin/notifications/send', 'POST', {title: $('n-title').value.trim(), body: $('n-body').value.trim(), user_id: uid}); $('n-result').textContent = r.total ? 'ارسال به کاربر ' + uid + ' در صف قرار گرفت.' : 'کاربر ' + uid + ' توکنی ندارد؛ چیزی فرستاده نمی‌شود.'; setMsg('پوش تک‌کاربره در صف ارسال قرار گرفت.', true); pollPush(r.job_id); loadPushHistory(); } catch(err){ $('n-result').textContent = 'خطا: ' + err.message; setMsg(err.message); } }
+function showPushImagePreview(){ const u = $('n-image').value.trim(); const im = $('n-image-preview'); if(u){ im.src = u; im.style.display = ''; } else { im.src = ''; im.style.display = 'none'; } }
+async function uploadPushImage(){ try { const file = $('n-image-file').files[0]; if(!file){ setMsg('اول یک فایل عکس انتخاب کن.'); return; } const r = await apiUpload('/admin/promo-image', file); $('n-image').value = r.url; showPushImagePreview(); setMsg('عکس اعلان آپلود شد.', true); } catch(err){ setMsg(err.message); } }
+async function sendPush(e){ e.preventDefault(); try { const r = await api('/admin/notifications/send', 'POST', {title: $('n-title').value.trim(), body: $('n-body').value.trim(), image_url: $('n-image').value.trim() || null}); $('n-result').textContent = 'ارسال در پس‌زمینه شروع شد؛ ' + r.total + ' دستگاه در صف است…'; setMsg('پوش در صف ارسال قرار گرفت.', true); pollPush(r.job_id); loadPushHistory(); } catch(err){ $('n-result').textContent = 'خطا: ' + err.message; setMsg(err.message); } }
+async function sendPushToUser(e){ e.preventDefault(); const uid = parseInt(String($('n-user-id').value).trim(), 10); if(!uid || uid <= 0){ $('n-result').textContent = 'خطا: شناسه کاربر معتبر نیست.'; return; } try { const r = await api('/admin/notifications/send', 'POST', {title: $('n-title').value.trim(), body: $('n-body').value.trim(), image_url: $('n-image').value.trim() || null, user_id: uid}); $('n-result').textContent = r.total ? 'ارسال به کاربر ' + uid + ' در صف قرار گرفت.' : 'کاربر ' + uid + ' توکنی ندارد؛ چیزی فرستاده نمی‌شود.'; setMsg('پوش تک‌کاربره در صف ارسال قرار گرفت.', true); pollPush(r.job_id); loadPushHistory(); } catch(err){ $('n-result').textContent = 'خطا: ' + err.message; setMsg(err.message); } }
 async function pollPush(jobId){ for(let i = 0; i < 120; i++){ await new Promise(r => setTimeout(r, 5000)); try { const s = await api('/admin/notifications/' + jobId); if(s.status === 'done' || s.status === 'failed'){ $('n-result').textContent = s.status === 'done' ? 'ارسال شد: ' + s.sent + ' موفق، ' + s.failed + ' ناموفق، از مجموع ' + s.total + ' دستگاه.' + (s.stale_removed ? ' (' + s.stale_removed + ' توکن کهنه پاک شد.)' : '') : 'ارسال ناموفق شد: ' + (s.error || ''); loadPushHistory(); return; } } catch(_){} } }
 async function loadPushHistory(){ try { const rows = await api('/admin/notifications'); $('n-history').innerHTML = rows.length ? `<table><tr><th>عنوان</th><th>کاربر</th><th>وضعیت</th><th>موفق</th><th>ناموفق</th><th>مجموع</th><th>تاریخ</th></tr>` + rows.map(s => `<tr><td>${esc(s.title)}</td><td>${s.target_user_id ? esc(s.target_user_id) : 'همه'}</td><td>${esc(s.status)}</td><td>${s.sent}</td><td>${s.failed}</td><td>${s.total}</td><td class="muted">${esc(faDate(s.created_at))}</td></tr>`).join('') + '</table>' : ''; } catch(_){} }
 

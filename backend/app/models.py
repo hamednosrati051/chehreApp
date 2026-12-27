@@ -23,6 +23,17 @@ class AppUser(db.Model):
     # نسخه‌ی ۱۶: استوری که اپ از آن نصب شده (bazaar/myket)؛ اپ‌های قدیمی
     # نمی‌فرستند و NULL می‌ماند (نامشخص).
     store = db.Column(db.String(16))
+    # نسخه‌ی ۲۴ (افزایشی، nullable): پاکت هدیه‌ی خوش‌آمد فقط برای
+    # کاربر جدید نسخه‌ی ۲۴/وب که هنگام ثبت‌نام پاکت فعال بوده
+    # eligible می‌شود؛ claimed_at لحظه‌ی گرفتن سکه‌هاست (NULL یعنی
+    # هنوز نگرفته). کاربران قدیمی eligible نمی‌شوند.
+    welcome_packet_eligible = db.Column(db.Boolean, default=False, nullable=True)
+    welcome_packet_claimed_at = db.Column(db.DateTime, nullable=True)
+    # نسخه‌ی ۲۴: توکن تازه‌سازی (refresh) — فقط هش SHA256 و انقضایش
+    # ذخیره می‌شود، خود توکن هرگز در DB نیست. هر ورود/تازه‌سازی
+    # هش را چرخشی عوض می‌کند و توکن قبلی بی‌اعتبار می‌شود.
+    refresh_token_hash = db.Column(db.String(128), nullable=True)
+    refresh_token_expires_at = db.Column(db.DateTime, nullable=True)
 
 
 class AppVerifyAttempt(db.Model):
@@ -493,6 +504,10 @@ class AppNotificationSend(db.Model):
     # ارسال تک‌کاربره (رفع ۲۰۲۶-۱۲-۰۲): NULL یعنی همگانی، وگرنه شناسه‌ی
     # کاربر هدف — تسک فقط تازه‌ترین توکن همان کاربر را می‌فرستد.
     target_user_id = db.Column(db.BigInteger, nullable=True)
+    # نسخه‌ی ۲۴ (افزایشی، nullable): عکس اختیاری پوش؛ NULL یعنی
+    # پوش بدون عکس (رفتار فعلی). سرویس FCM هنگام ارسال همین را
+    # از ردیف ارسال می‌خواند.
+    image_url = db.Column(db.String(500), nullable=True)
     total = db.Column(db.Integer, default=0, nullable=False)
     sent = db.Column(db.Integer, default=0, nullable=False)
     failed = db.Column(db.Integer, default=0, nullable=False)

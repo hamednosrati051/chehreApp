@@ -17,23 +17,85 @@ const faDigits = s => String(s || "").replace(/[۰-۹]/g, d => "۰۱۲۳۴۵۶۷
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 
 let token = localStorage.getItem("chehre_token") || "";
+let refreshToken = localStorage.getItem("chehre_refresh_token") || "";
 let state = {
   worlds: [], categories: [], trends: [], announcements: [],
-  settings: {}, packs: [], balance: null, me: null,
+  settings: {}, packs: [], balance: null, me: null, welcomePacket: null,
   tab: "home", categoryId: null, searchQ: "", selectedPack: null,
   customCoins: 10, gallery: [], likedIds: new Set(), customDraft: "",
 };
 let pendingFile = null, pendingPreview = "";
 let customFile = null, customPreview = "", pickTarget = "world";
 
-async function api(path, opts = {}) {
+/* تنظیمات عمومی ممکن است رشته‌ای ("1"/"45") یا تایپ‌دار (true/45) بیایند. */
+const settingOn = v => v === true || v === 1 ||
+  (typeof v === "string" && (v === "1" || v.toLowerCase() === "true"));
+const settingNum = v => {
+  const n = Number(faDigits(v));
+  return Number.isFinite(n) ? n : 0;
+};
+function setSession(newToken, newRefresh) {
+  token = newToken || "";
+  if (token) localStorage.setItem("chehre_token", token);
+  else localStorage.removeItem("chehre_token");
+  if (newRefresh !== undefined) {
+    refreshToken = newRefresh || "";
+    if (refreshToken) localStorage.setItem("chehre_refresh_token", refreshToken);
+    else localStorage.removeItem("chehre_refresh_token");
+  }
+}
+function clearSession() { setSession("", ""); }
+
+/* توکن تازه‌سازی: روی 401 یک‌بار refresh و تکرار همان درخواست.
+   درخواست‌های هم‌زمان یک refresh مشترک دارند تا چرخش توکن، دومی را
+   باطل نکند. توکن قدیمیِ بدون refresh مثل قبل 401 می‌گیرد. */
+let refreshPromise = null;
+function refreshSession() {
+  if (!refreshToken) return Promise.resolve(false);
+  if (!refreshPromise) {
+    refreshPromise = (async () => {
+      try {
+        const res = await fetch(API + "/auth/refresh", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ refresh_token: refreshToken }),
+        });
+        let data = null;
+        try { data = await res.json(); } catch (e) { /* خالی */ }
+        if (!res.ok || !data || !data.token) {
+          /* فقط رد قطعیِ refresh یعنی نشست تمام شده؛ خطای گذرا
+             (شبکه/۵xx) کاربر را بیرون نمی‌اندازد. */
+          if (res.status === 401 || res.status === 403) clearSession();
+          return false;
+        }
+        setSession(data.token, data.refresh_token || refreshToken);
+        return true;
+      } catch (e) {
+        return false;
+      } finally {
+        refreshPromise = null;
+      }
+    })();
+  }
+  return refreshPromise;
+}
+async function api(path, opts = {}, retried = false) {
   const headers = Object.assign({}, opts.headers || {});
   if (token) headers["Authorization"] = "Bearer " + token;
-  if (opts.json !== undefined) { headers["Content-Type"] = "application/json"; opts.body = JSON.stringify(opts.json); delete opts.json; }
-  const res = await fetch(API + path, Object.assign({}, opts, { headers }));
+  const fetchOpts = Object.assign({}, opts, { headers });
+  if (opts.json !== undefined) {
+    headers["Content-Type"] = "application/json";
+    fetchOpts.body = JSON.stringify(opts.json);
+    delete fetchOpts.json;
+  }
+  const res = await fetch(API + path, fetchOpts);
   let data = null;
   try { data = await res.json(); } catch (e) { /* خالی */ }
   if (!res.ok) {
+    if (res.status === 401 && !retried && refreshToken &&
+        !path.startsWith("/auth/otp") && path !== "/auth/refresh") {
+      if (await refreshSession()) return api(path, opts, true);
+    }
     const err = new Error((data && data.error) || ("http " + res.status));
     err.status = res.status; err.data = data;
     throw err;
@@ -48,11 +110,23 @@ function openModal(html) { $("#modal-box").innerHTML = html; $("#modal").classLi
 function closeModal() { $("#modal").classList.add("hidden"); $("#modal-box").innerHTML = ""; }
 $("#modal").addEventListener("click", e => { if (e.target.id === "modal") closeModal(); });
 
+/* نشان سکه بالای صفحه (سمت چپ) + پاکت کوچکِ گرفته‌نشده کنارش.
+   موجودی صفر با «+» می‌آید؛ ضربه روی نشان، خرید سکه را باز می‌کند. */
 function coinPill() {
-  if (!token) return `<button class="coinpill" onclick="openLogin()">ورود</button>`;
-  const c = state.balance ? fa(state.balance.coins) : "…";
+  if (!token) return `<span id="coin-area"><button class="coinpill" onclick="openLogin()">ورود</button></span>`;
+  const coins = state.balance ? Number(state.balance.coins || 0) : null;
+  const c = coins === null ? "…" : fa(coins);
+  const plus = coins === 0 ? ` <span class="coinplus">+</span>` : "";
   const free = state.balance && state.balance.free_image > 0 ? ` · ${fa(state.balance.free_image)} رایگان` : "";
-  return `<button class="coinpill" onclick="go('profile')">🪙 ${c} سکه${free}</button>`;
+  const packet = welcomePacketVisible()
+    ? `<button class="packetmini" onclick="showPacketModal()" aria-label="پاکت هدیه">🧧</button>` : "";
+  return `<span id="coin-area">${packet}<button class="coinpill" onclick="go('profile')">🪙 ${c} سکه${plus}${free}</button></span>`;
+}
+/* بعد از claim/ورود، نشان سکه و پاکت کوچک بدون رندر دوباره‌ی صفحه
+   (اسکرول و وضعیت صفحه می‌ماند) تازه می‌شوند. */
+function refreshCoinArea() {
+  const el = $("#coin-area");
+  if (el) el.outerHTML = coinPill();
 }
 function header() {
   return `<div class="head"><div class="logo">چهره‌ساز <span>✦</span></div>
@@ -85,6 +159,82 @@ function secondPromo() {
   const link = safeUrl(s.slot1_ad2_site_url) || "#";
   return `<a class="ad2promo" href="${esc(link)}" target="_blank" rel="noopener"><img loading="lazy" src="${esc(imgUrl(s.slot1_ad2_image_url))}" alt="${esc(s.slot1_ad2_title || "")}"></a>`;
 }
+/* v24: باکس و بنر یکپارچه از promo_items — مرتب با sort_order، فقط
+   enabled_web، کاروسل سوایپی دستی با نقطه‌ها مثل اپ (بدون پخش خودکار).
+   promo_items نباشد (بک‌اند قدیمی) رفتار قبلی slot1_* می‌ماند. */
+function promoItems() {
+  let items = state.settings.promo_items;
+  if (typeof items === "string") {
+    try { items = JSON.parse(items); } catch (e) { return null; }
+  }
+  if (!Array.isArray(items)) return null;
+  return items
+    .filter(it => it && settingOn(it.enabled_web))
+    .sort((a, b) => (settingNum(a.sort_order) - settingNum(b.sort_order)) ||
+                    (settingNum(a.id) - settingNum(b.id)));
+}
+const linkAttrs = u => /^https:\/\//.test(u) ? ` target="_blank" rel="noopener"` : "";
+function promoItemHtml(it) {
+  if (String(it.type || "").toLowerCase() === "banner") {
+    const img = imgUrl(it.image_url);
+    if (!img) return "";
+    const link = safeUrl(it.link_url);
+    const pic = `<img loading="lazy" src="${esc(img)}" alt="${esc(it.title || "")}">`;
+    const btnTitle = String(it.button_title || "").trim();
+    const btn = btnTitle
+      ? (link ? `<a class="promobtn fill" href="${esc(link)}"${linkAttrs(link)}>${esc(btnTitle)}</a>`
+              : `<span class="promobtn fill">${esc(btnTitle)}</span>`)
+      : "";
+    return `<div class="promobanner">
+      ${link ? `<a class="promobanner-img" href="${esc(link)}"${linkAttrs(link)}>${pic}</a>` : pic}
+      ${btn ? `<div class="promobtns">${btn}</div>` : ""}</div>`;
+  }
+  /* باکس: آیکون + عنوان + متن + دکمه‌ی سایت و دکمه‌ی دلخواه.
+     دکمه‌ی نصب (bazaar_url) در وب نمی‌آید؛ هر دکمه فقط با لینکش. */
+  const icon = imgUrl(it.icon_url);
+  const title = String(it.title || "").trim();
+  const body = String(it.body || "").trim();
+  const site = safeUrl(it.site_url);
+  const customTitle = String(it.custom_button_title || "").trim();
+  const customUrl = safeUrl(it.custom_button_url);
+  if (!icon && !title && !body && !site && !(customTitle && customUrl)) return "";
+  return `<div class="promobox">
+    <div class="promobox-main">
+      ${icon ? `<img src="${esc(icon)}" alt="">` : ""}
+      <div>${title ? `<b>${esc(title)}</b>` : ""}${body ? `<p>${esc(body)}</p>` : ""}</div>
+    </div>
+    ${(site || (customTitle && customUrl)) ? `<div class="promobtns">
+      ${site ? `<a class="promobtn" href="${esc(site)}"${linkAttrs(site)}>سایت</a>` : ""}
+      ${customTitle && customUrl ? `<a class="promobtn fill" href="${esc(customUrl)}"${linkAttrs(customUrl)}>${esc(customTitle)}</a>` : ""}
+    </div>` : ""}
+  </div>`;
+}
+function promoSection() {
+  const items = promoItems();
+  if (items === null) return nouraPromo() + secondPromo();
+  const slides = items.map(promoItemHtml).filter(Boolean);
+  if (!slides.length) return "";
+  if (slides.length === 1) return `<div class="promoslot">${slides[0]}</div>`;
+  return `<div class="promoslot">
+    <div class="promocarousel" id="promo-carousel">${slides.map(s =>
+      `<div class="promoslide">${s}</div>`).join("")}</div>
+    <div class="promodots" id="promo-dots">${slides.map((_, i) =>
+      `<button class="${i === 0 ? "on" : ""}" onclick="promoGo(${i})" aria-label="تبلیغ ${fa(i + 1)}"></button>`).join("")}</div>
+  </div>`;
+}
+function promoGo(i) {
+  const box = $("#promo-carousel");
+  const slide = box && box.children[i];
+  if (slide) slide.scrollIntoView({ behavior: "smooth", inline: "start", block: "nearest" });
+}
+function bindPromoCarousel() {
+  const box = $("#promo-carousel"), dots = $("#promo-dots");
+  if (!box || !dots) return;
+  box.addEventListener("scroll", () => {
+    const i = Math.round(Math.abs(box.scrollLeft) / box.clientWidth);
+    dots.querySelectorAll("button").forEach((d, j) => d.classList.toggle("on", j === i));
+  }, { passive: true });
+}
 function iosGuide() {
   const isIos = /iPhone|iPad|iPod/.test(navigator.userAgent);
   const standalone = window.navigator.standalone || matchMedia("(display-mode: standalone)").matches;
@@ -92,12 +242,44 @@ function iosGuide() {
   return `<div class="iosguide">📱 برای نصب روی آیفون: در Safari دکمه <b>اشتراک‌گذاری</b> را بزن و بعد <b>«Add to Home Screen»</b> را انتخاب کن تا چهره‌ساز مثل اپ روی صفحه اصلی بیاید.</div>`;
 }
 
+/* v24: ردیف دسته‌های خانه مثل اپ — «پیشنهادی» اول، پنج دسته‌ی اولِ
+   فهرست مرتب‌شده‌ی دسته‌ها وسط، «همه دسته‌ها» آخر. */
+const CATEGORY_ICONS = {
+  "پرتره": "👤", "سینمایی": "🎬", "فانتزی": "🏰", "تاریخی": "🏛️", "بازی": "🎮",
+  "دخترانه": "🎀", "کودک": "🧸", "مشاغل": "💼", "نوستالژی": "📼", "طبیعت": "🌿",
+  "دهه ۸۰ میلادی": "📻", "انیمیشن": "🎞️", "هنری": "🎨", "کاربردی": "🛠️",
+  "آینده‌نگر": "🚀", "ایرانی": "🇮🇷", "گردشگری": "🧳", "مناسبت‌ها": "🎉",
+  "اینستاگرام": "📸", "عاشقانه": "💖", "ورزشی": "⚽", "تولد": "🎂",
+};
+function categoryCircle(label, iconUrl, icon, selected, onclick) {
+  const img = imgUrl(iconUrl);
+  return `<button class="catcircle ${selected ? "on" : ""}" onclick="${onclick}">
+    <span class="catring">${img ? `<img loading="lazy" src="${esc(img)}" alt="">` : `<span class="caticon">${icon}</span>`}</span>
+    <span class="catlabel">${esc(label)}</span></button>`;
+}
+function categoryRow() {
+  const five = state.categories.slice(0, 5);
+  return `<div class="catrow">
+    ${categoryCircle("پیشنهادی", "", "✦", state.categoryId === null, "setCategory(null)")}
+    ${five.map(c => categoryCircle(c.name, c.icon_url,
+      CATEGORY_ICONS[c.name] || "🗂️", state.categoryId === c.id, `setCategory(${c.id})`)).join("")}
+    ${categoryCircle("همه دسته‌ها", "", "▦", false, "openAllCategories()")}
+  </div>`;
+}
+function openAllCategories() {
+  openModal(`<h3>همه دسته‌ها</h3>
+    <div class="allcats">
+      ${categoryCircle("پیشنهادی", "", "✦", state.categoryId === null, "pickCategory(null)")}
+      ${state.categories.map(c => categoryCircle(c.name, c.icon_url,
+        CATEGORY_ICONS[c.name] || "🗂️", state.categoryId === c.id, `pickCategory(${c.id})`)).join("")}
+    </div>
+    <button class="cta ghost" onclick="closeModal()">بستن</button>`);
+}
+function pickCategory(id) { closeModal(); setCategory(id); }
+
 function renderHome() {
   const byId = Object.fromEntries(state.worlds.map(w => [w.id, w]));
   const ann = state.announcements[0];
-  const chips = [`<button class="chip ${state.categoryId === null ? "on" : ""}" onclick="setCategory(null)">پیشنهادی</button>`]
-    .concat(state.categories.map(c =>
-      `<button class="chip ${state.categoryId === c.id ? "on" : ""}" onclick="setCategory(${c.id})">${esc(c.name)}</button>`)).join("");
   let body = "";
   let promoPlaced = false;
   if (state.categoryId !== null) {
@@ -114,21 +296,27 @@ function renderHome() {
         ? ws.map(w => `<button class="rcard" onclick="openWorld(${w.id})"><div class="ring"><img loading="lazy" src="${esc(imgUrl(w.sample_image_url))}" alt=""></div><div class="nm">${esc(w.name)}</div></button>`).join("")
         : ws.map(w => `<button class="tcard" onclick="openWorld(${w.id})"><img loading="lazy" src="${esc(imgUrl(w.sample_image_url))}" alt=""><span class="cap"><span>${esc(w.name)}</span><span class="badge">${fa(w.coin_price)} سکه</span></span></button>`).join("");
       const section = `<div class="sec"><b>${esc(t.name)}</b></div><div class="trendrow">${cards}</div>`;
-      /* باکس تبلیغاتی نورا دقیقاً زیر ترند اول (مناسبت‌ها) */
-      if (!promoPlaced) { promoPlaced = true; return section + nouraPromo() + secondPromo(); }
+      /* باکس/بنر یکپارچه دقیقاً زیر ترند اول (مناسبت‌ها) */
+      if (!promoPlaced) { promoPlaced = true; return section + promoSection(); }
       return section;
     }).join("");
     const fresh = state.worlds.slice().sort((a, b) => b.id - a.id).slice(0, 20);
     body += `<div class="sec"><b>دنیاهای تازه</b><button onclick="go('search')">مشاهده همه</button></div>
       <div class="grid">${fresh.map(worldCard).join("")}</div>`;
   }
+  /* یکپارچه فقط زیر ترند مناسبت‌ها (پیشنهادی)؛ در دسته‌ها نمی‌آید.
+     بدون promo_items، جای قبلی slot1_* حتی در دسته‌ها می‌ماند. */
+  const tailPromo = promoPlaced ? ""
+    : state.categoryId === null ? promoSection()
+    : promoItems() === null ? nouraPromo() + secondPromo() : "";
   view.innerHTML = `${header()}
     ${ann ? `<div class="announce">${esc(ann.title)}</div>` : ""}
-    <div class="chips">${chips}</div>
+    ${categoryRow()}
     ${body}
-    ${promoPlaced ? "" : nouraPromo() + secondPromo()}
+    ${tailPromo}
     ${promoBanner()}
     ${iosGuide()}`;
+  bindPromoCarousel();
 }
 function setCategory(id) { state.categoryId = id; renderHome(); window.scrollTo(0, 0); }
 
@@ -158,10 +346,105 @@ function giftEnabled() {
   const v = state.settings.entry_gift_enabled;
   return v === undefined || (String(v) !== "0" && String(v).toLowerCase() !== "false");
 }
-/* مودال هدیه ورود — عین اپ: فقط ثبت‌نام جدید و وقتی هدیه روشن است. */
-function showGiftModal(next) {
+/* پاکت هدیه‌ی خوش‌آمد — وضعیت از پاسخ ورود/auth/me؛ سکه و متن از
+   همان پاسخ یا تنظیمات عمومی. تا روی پاکت نزند سکه‌ای نیست؛ بستن
+   بدون ضربه یعنی پاکت کوچک کنار نشان سکه می‌ماند، بدون انقضا.
+   غیرفعال نمی‌آید، دوباره فعال شود برای گرفته‌نشده برمی‌گردد،
+   گرفته‌شده دیگر نمی‌آید. */
+function normalizeWelcomePacket(wp) {
+  if (!wp || typeof wp !== "object") return null;
+  return {
+    eligible: wp.eligible === undefined ? true : settingOn(wp.eligible),
+    claimed: settingOn(wp.claimed),
+    enabled: wp.enabled === undefined ? undefined : settingOn(wp.enabled),
+    coins: wp.coins === undefined ? undefined : settingNum(wp.coins),
+    text: wp.text === undefined ? undefined : String(wp.text || ""),
+  };
+}
+function welcomePacketInfo() {
+  const wp = state.welcomePacket;
+  if (!wp || !wp.eligible || wp.claimed) return null;
+  const s = state.settings;
+  const enabled = wp.enabled !== undefined ? wp.enabled
+    : s.welcome_packet_enabled === undefined ? false
+    : settingOn(s.welcome_packet_enabled);
+  if (!enabled) return null;
+  return {
+    coins: wp.coins !== undefined ? wp.coins : settingNum(s.welcome_packet_coins),
+    text: wp.text || String(s.welcome_packet_text || ""),
+  };
+}
+function welcomePacketVisible() {
+  return !!token && !!welcomePacketInfo();
+}
+function packetHtml(info) {
+  return `<button class="welcomepacket" id="welcome-packet" aria-label="باز کردن پاکت هدیه">
+      <span class="packetenv">🧧</span>
+      <b>پاکت هدیه</b>
+      ${info.text ? `<p>${esc(info.text)}</p>` : ""}
+      ${info.coins > 0 ? `<span class="packetcoins">${fa(info.coins)} سکه</span>` : ""}
+      <small>روی پاکت بزن تا سکه‌ها به حسابت بیاید</small>
+    </button>`;
+}
+let claimingPacket = false;
+async function claimWelcomePacket(onDone) {
+  if (claimingPacket) return;
+  claimingPacket = true;
+  const btn = $("#welcome-packet");
+  if (btn) { btn.disabled = true; btn.classList.add("opening"); }
+  try {
+    const r = await api("/me/welcome-packet/claim", { method: "POST" });
+    const coins = settingNum(r && r.coins);
+    if (state.welcomePacket) state.welcomePacket.claimed = true;
+    if (r && typeof r.balance === "number" && state.balance) {
+      state.balance.coins = r.balance;
+    } else if (r && r.balance && typeof r.balance === "object") {
+      state.balance = Object.assign({}, state.balance, r.balance);
+      if (state.balance.coins === undefined && r.balance.balance !== undefined) {
+        state.balance.coins = r.balance.balance;
+      }
+    }
+    await loadUser();
+    if (state.welcomePacket) state.welcomePacket.claimed = true;
+    refreshCoinArea();
+    openModal(`<div class="giftmodal">
+      <div class="packetdone">🎉</div>
+      <h3>${coins > 0 ? `${fa(coins)} سکه به حسابت اضافه شد!` : "سکه‌های پاکت هدیه به حسابت اضافه شد!"}</h3>
+      <p>موجودی تو حالا ${state.balance ? fa(state.balance.coins) : "…"} سکه است.</p>
+      <button class="cta" id="packet-done">شروع کن</button></div>`);
+    $("#packet-done").onclick = () => {
+      closeModal();
+      if (typeof onDone === "function") onDone();
+      else if (state.tab === "profile") renderProfile();
+    };
+  } catch (e) {
+    toast("باز کردن پاکت ناموفق بود؛ دوباره تلاش کن.");
+    if (btn) { btn.disabled = false; btn.classList.remove("opening"); }
+    /* وضعیت سرور را تازه کن؛ اگر گرفته شده باشد پاکت خودش می‌رود. */
+    loadUser().then(refreshCoinArea);
+  } finally {
+    claimingPacket = false;
+  }
+}
+/* ضربه روی پاکت کوچک، مودال پاکت را باز می‌کند؛ ضربه روی خود پاکت
+   claim است و بستن بدون ضربه، پاکت کوچک را سر جایش می‌گذارد. */
+function showPacketModal() {
+  const info = welcomePacketInfo();
+  if (!info) { refreshCoinArea(); return; }
   openModal(`<div class="giftmodal">
-    <h3>۱ تصویر رایگان هدیه گرفتید!</h3>
+    <h3>یک پاکت هدیه داری!</h3>
+    ${packetHtml(info)}
+    <button class="cta ghost" onclick="closeModal()">بستن</button></div>`);
+  $("#welcome-packet").onclick = () => claimWelcomePacket();
+}
+/* مودال اولین ورود — چهار حالت مثل اپ: هر دو روشن نمونه‌ها + پاکت،
+   عکس هدیه خاموش فقط پاکت، پاکت خاموش فقط نمونه‌ها، هر دو خاموش
+   مودال نمی‌آید. فقط ثبت‌نام جدید. */
+function showGiftModal(next, giftOn) {
+  const info = welcomePacketInfo();
+  if (!giftOn && !info) return false;
+  openModal(`<div class="giftmodal">
+    ${giftOn ? `<h3>۱ تصویر رایگان هدیه گرفتید!</h3>
     <p>همون عکس، دو کیفیت — ببین تفاوت رو:</p>
     <div class="giftpair">
       <div class="giftcol"><div class="giftim"><img src="assets/modal_free.jpg" alt="">
@@ -169,16 +452,24 @@ function showGiftModal(next) {
       <div class="giftcol"><div class="giftim paid"><img src="assets/modal_paid.jpg" alt="">
         <span class="giftchip paid">کیفیت بالا</span></div><small>مدل پولی</small></div>
     </div>
-    <b>با سکه، چهره و جزئیات قشنگ‌تر می‌شه</b>
+    <b>با سکه، چهره و جزئیات قشنگ‌تر می‌شه</b>` : `<h3>یک پاکت هدیه داری!</h3>`}
+    ${info ? packetHtml(info) : ""}
     <button class="cta" id="gift-start">شروع کن</button></div>`);
+  if (info) $("#welcome-packet").onclick = () => claimWelcomePacket(next);
   $("#gift-start").onclick = () => {
     closeModal();
     if (typeof next === "function") next(); else go(state.tab);
   };
+  return true;
 }
 function openLogin(next) {
+  const loginHint = giftEnabled()
+    ? "شماره موبایلت را وارد کن؛ با اولین ورود ۱ تصویر هدیه می‌گیری."
+    : settingOn(state.settings.welcome_packet_enabled)
+      ? "شماره موبایلت را وارد کن؛ با اولین ورود پاکت هدیه می‌گیری."
+      : "شماره موبایلت را وارد کن.";
   openModal(`<h3>ورود به چهره‌ساز</h3>
-    <p>${giftEnabled() ? "شماره موبایلت را وارد کن؛ با اولین ورود ۱ تصویر هدیه می‌گیری." : "شماره موبایلت را وارد کن."}</p>
+    <p>${loginHint}</p>
     <div class="field"><label>شماره موبایل</label>
       <input id="login-mobile" dir="ltr" inputmode="tel" placeholder="09123456789" maxlength="11" autocomplete="tel"></div>
     <button class="cta" id="login-send">ارسال کد ورود</button>
@@ -192,7 +483,7 @@ function openLogin(next) {
          وب مثل نسخه مایکت با پیامک وارد می‌شود، پس درخواست کد با
          store=myket می‌رود. تأیید بدون store است تا ستون store کاربر
          دست نخورد. */
-      await api("/auth/otp/request", { method: "POST", json: { mobile, store: "myket" } });
+      await api("/auth/otp/request", { method: "POST", json: { mobile, store: "myket", platform: "web", app_version_code: 24 } });
       openModal(`<h3>کد ورود</h3><p>کد پیامک‌شده به ${esc(mobile)} را وارد کن.</p>
         <div class="field"><label>کد ورود</label>
           <input id="login-code" dir="ltr" inputmode="numeric" placeholder="123456" maxlength="6" autocomplete="one-time-code"></div>
@@ -203,10 +494,24 @@ function openLogin(next) {
         if (!code) return toast("کد را وارد کن.");
         const b2 = $("#login-verify"); b2.disabled = true; b2.textContent = "در حال بررسی…";
         try {
-          const r = await api("/auth/otp/verify", { method: "POST", json: { mobile, code } });
-          token = r.token; localStorage.setItem("chehre_token", token);
+          const r = await api("/auth/otp/verify", { method: "POST", json: { mobile, code, platform: "web", app_version_code: 24 } });
+          setSession(r.token, r.refresh_token || "");
+          const wp = normalizeWelcomePacket(r.welcome_packet);
+          if (wp) state.welcomePacket = wp;
+          else if (settingOn(r.is_new) && settingOn(state.settings.welcome_packet_enabled)) {
+            /* بک‌اند قدیمی بدون welcome_packet: فقط برای ثبت‌نام جدید. */
+            state.welcomePacket = { eligible: true, claimed: false, enabled: true };
+          } else state.welcomePacket = null;
           await loadUser();
-          if (r.is_new && giftEnabled()) { showGiftModal(next); return; }
+          const giftOn = r.entry_gift_enabled === undefined
+            ? giftEnabled() : settingOn(r.entry_gift_enabled);
+          if (settingOn(r.is_new)) {
+            /* زیر مودال، صفحه با موجودی و پاکت کوچک تازه رندر شود تا
+               بستن بدون ضربه هم پاکت را کنار نشان سکه نشان دهد. */
+            if (typeof next !== "function" && state.tab !== "world") go(state.tab);
+            else refreshCoinArea();
+            if (showGiftModal(next, giftOn)) return;
+          }
           closeModal(); toast("وارد شدی ✅");
           if (typeof next === "function") next(); else go(state.tab);
         } catch (e) { toast("کد اشتباه یا منقضی است."); b2.disabled = false; b2.textContent = "ورود"; }
@@ -221,8 +526,8 @@ function openLogin(next) {
   };
 }
 function logout() {
-  token = ""; localStorage.removeItem("chehre_token");
-  state.balance = null; state.me = null;
+  clearSession();
+  state.balance = null; state.me = null; state.welcomePacket = null;
   toast("خارج شدی."); go("home");
 }
 
@@ -287,7 +592,7 @@ async function startGeneration(worldId) {
   } catch (e) {
     btn.disabled = false;
     if (e.status === 402) { toast("سکه کافی نداری؛ اول سکه بخر."); go("profile"); }
-    else if (e.status === 401) { token = ""; localStorage.removeItem("chehre_token"); openLogin(() => openWorld(worldId)); }
+    else if (e.status === 401) { clearSession(); openLogin(() => openWorld(worldId)); }
     else if (e.status === 400) toast("عکس قبول نشد؛ عکس دیگری امتحان کن.");
     else toast("ساخت عکس شروع نشد؛ دوباره تلاش کن.");
     const w = state.worlds.find(x => x.id === worldId);
@@ -295,12 +600,36 @@ async function startGeneration(worldId) {
       ? `ساخت تصویر <span class="giftbadge">هدیه</span>` : `ساخت عکس ✦ ${fa(w.coin_price)} سکه`;
   }
 }
-/* متن نتیجه عکس هدیه — عین اپ. */
+/* برچسب نگهداری از تنظیمات عمومی: غیرفعال یا صفر یعنی برچسب آن
+   بخش نمی‌آید؛ هر دو غیرفعال یعنی هیچ برچسبی نیست. تنظیمات قدیمیِ
+   بدون این کلیدها: رایگان مثل قبل ۲۴ ساعت، پولی بدون برچسب. */
+function retention(kind) {
+  const s = state.settings;
+  const enabledRaw = s[`retention_${kind}_enabled`];
+  const amountRaw = s[kind === "paid" ? "retention_paid_days" : "retention_free_hours"];
+  if (enabledRaw === undefined && amountRaw === undefined) {
+    return kind === "free" ? 24 : 0;
+  }
+  const amount = settingNum(amountRaw);
+  const enabled = enabledRaw === undefined ? amount > 0 : settingOn(enabledRaw);
+  return enabled && amount > 0 ? amount : 0;
+}
+function retentionLabel(g) {
+  if (g.is_free) {
+    if (g.in_gallery) return "";
+    const hours = retention("free");
+    return hours ? `<div class="retention">تا ${fa(hours)} ساعت نگهداری می‌شود</div>` : "";
+  }
+  const days = retention("paid");
+  return days ? `<div class="retention">تا ${fa(days)} روز نگهداری می‌شود</div>` : "";
+}
+/* متن نتیجه عکس هدیه — عین اپ؛ مدت ماندن از تنظیمات نگهداری. */
 function giftResultNote(isFree) {
   if (!isFree) return "";
+  const hours = retention("free");
   return `<div class="giftresult"><p>این تصویر با هدیه رایگان ساخته شد</p>
     <b>تصویر بعدی با سکه، کیفیت خیلی عالی دارد — چهره و حالت‌ها قشنگ‌تر</b>
-    <span>هدیه را دانلود کن؛ فقط ۲۴ ساعت می‌ماند</span></div>`;
+    ${hours ? `<span>هدیه را دانلود کن؛ فقط ${fa(hours)} ساعت می‌ماند</span>` : ""}</div>`;
 }
 function pollGeneration(id) {
   openModal(`<div class="genstatus"><div class="spin"></div>
@@ -361,10 +690,11 @@ async function renderMine() {
       ${done.length ? `<div class="grid">${done.map((g, i) => `
         <button class="card" onclick="openResult(${i})">
           <div class="im"><img loading="lazy" src="${esc(imgUrl(g.output_url))}" alt=""></div>
-          <div class="nm">${esc(g.world_name || "عکس سفارشی")}${g.is_free ? " · رایگان" : ""}</div></button>`).join("")}</div>`
+          <div class="nm">${esc(g.world_name || "عکس سفارشی")}${g.is_free ? " · رایگان" : ""}</div>
+          ${retentionLabel(g)}</button>`).join("")}</div>`
       : `<div class="empty"><div class="big">🖼️</div>هنوز عکسی نساخته‌ای.<br>از صفحه اصلی یک دنیا انتخاب کن.</div>`}`;
   } catch (e) {
-    if (e.status === 401) { token = ""; localStorage.removeItem("chehre_token"); renderMine(); }
+    if (e.status === 401) { clearSession(); renderMine(); }
     else view.innerHTML = `${header()}<div class="empty">آوردن عکس‌ها ناموفق بود.<br><button class="cta" style="max-width:240px;margin:14px auto 0" onclick="renderMine()">تلاش دوباره</button></div>`;
   }
 }
@@ -452,7 +782,7 @@ async function improvePrompt() {
       <button class="cta ghost" onclick="closeModal()">بستن</button>`);
   } catch (e) {
     if (e.status === 403) toast("بهبود پرامپت فعلاً خاموش است.");
-    else if (e.status === 401) { token = ""; localStorage.removeItem("chehre_token"); openLogin(() => go("custom")); }
+    else if (e.status === 401) { clearSession(); openLogin(() => go("custom")); }
     else if (e.data && e.data.error) toast(e.data.error);
     else toast("بهبود پرامپت ناموفق بود؛ دوباره تلاش کن.");
   } finally {
@@ -486,7 +816,7 @@ async function startCustom() {
   } catch (e) {
     btn.disabled = false; btn.textContent = `ساخت عکس ✦ ${fa(state.customCoins)} سکه`;
     if (e.status === 402) { toast("سکه کافی نداری؛ اول سکه بخر."); go("profile"); }
-    else if (e.status === 401) { token = ""; localStorage.removeItem("chehre_token"); openLogin(() => go("custom")); }
+    else if (e.status === 401) { clearSession(); openLogin(() => go("custom")); }
     else if (e.data && e.data.error) toast(e.data.error);
     else toast("ساخت شروع نشد؛ دوباره تلاش کن.");
   }
@@ -552,7 +882,7 @@ async function toggleLike(genId, inModal) {
     if (mh) mh.textContent = state.likedIds.has(genId) ? "♥ پسندیده‌ای" : "♡ پسندیدن";
   } catch (e) {
     if (e.status === 404) toast("قلب فقط روی عکس‌های خودت کار می‌کند.");
-    else if (e.status === 401) { token = ""; localStorage.removeItem("chehre_token"); openLogin(() => go("gallery")); }
+    else if (e.status === 401) { clearSession(); openLogin(() => go("gallery")); }
     else toast("ثبت پسند ناموفق بود.");
   }
 }
@@ -594,7 +924,7 @@ async function renderProfile() {
       ${p.gift_coins ? `<small>+ ${fa(p.gift_coins)} سکه هدیه${p.gift_scope === "first" ? " (خرید اول)" : ""}</small>` : ""}</span>
       <span class="pr">${p.original_price_toman ? `<span class="orig">${fa(p.original_price_toman)} تومان</span>` : ""}${fa(p.price_toman)} تومان</span>
     </button>`).join("")}
-    <button class="cta" id="pay-btn" onclick="payZibal()">پرداخت با زیبال</button>
+    <button class="cta" id="pay-btn" onclick="payZibal()">پرداخت</button>
     <div class="rows">
       <button onclick="openHistory()">تاریخچه خرید <span>‹</span></button>
       <button class="logout" onclick="logout()">خروج از حساب <span>‹</span></button>
@@ -615,10 +945,10 @@ async function payZibal() {
     localStorage.setItem("chehre_pending_purchase", String(r.purchase_id));
     location.href = r.payment_url;
   } catch (e) {
-    btn.disabled = false; btn.textContent = "پرداخت با زیبال";
-    if (e.status === 403) toast("پرداخت زیبال برای این بسته فعلاً فعال نیست.");
+    btn.disabled = false; btn.textContent = "پرداخت";
+    if (e.status === 403) toast("پرداخت برای این بسته فعلاً فعال نیست.");
     else if (e.status === 503) toast("درگاه پرداخت فعلاً در دسترس نیست.");
-    else if (e.status === 401) { token = ""; localStorage.removeItem("chehre_token"); openLogin(() => go("profile")); }
+    else if (e.status === 401) { clearSession(); openLogin(() => go("profile")); }
     else toast("اتصال به درگاه ناموفق بود؛ دوباره تلاش کن.");
   }
 }
@@ -656,12 +986,25 @@ document.querySelectorAll("#bottomnav button").forEach(b =>
   b.addEventListener("click", () => go(b.dataset.tab)));
 
 async function loadUser() {
-  if (!token) return;
+  if (!token && !refreshToken) return;
   try {
     const [bal, me] = await Promise.all([api("/coins/balance"), api("/auth/me")]);
-    state.balance = bal; state.me = me;
+    state.me = me;
+    /* auth/me در v24 موجودی و اعتبار رایگان و پاکت را هم می‌دهد؛
+       پاسخ coins/balance قدیمی هم همچنان خوانده می‌شود. */
+    state.balance = {
+      coins: bal && bal.coins !== undefined ? bal.coins
+        : me && me.balance !== undefined ? me.balance : 0,
+      free_image: bal && bal.free_image !== undefined ? bal.free_image
+        : me && me.free_image_credits !== undefined ? me.free_image_credits : 0,
+    };
+    const wp = normalizeWelcomePacket(me && me.welcome_packet);
+    if (wp) state.welcomePacket = wp;
   } catch (e) {
-    if (e.status === 401) { token = ""; localStorage.removeItem("chehre_token"); state.balance = null; state.me = null; }
+    if (e.status === 401) {
+      clearSession();
+      state.balance = null; state.me = null; state.welcomePacket = null;
+    }
   }
 }
 let recheckRunning = false;

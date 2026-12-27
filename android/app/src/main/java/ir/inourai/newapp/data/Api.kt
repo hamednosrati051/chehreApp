@@ -1,7 +1,11 @@
 package ir.inourai.newapp.data
 
 import com.google.gson.GsonBuilder
+import com.google.gson.JsonDeserializationContext
+import com.google.gson.JsonDeserializer
+import com.google.gson.JsonElement
 import ir.inourai.newapp.data.Session.token
+import java.lang.reflect.Type
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Interceptor
@@ -29,14 +33,75 @@ private const val BASE_URL = "https://chehre.inourai.ir/api/v1/"
 
 data class OtpRequest(val mobile: String, val store: String? = null)
 // v16: store اختیاری است (bazaar/myket)؛ نبودنش یعنی رفتار قدیمی.
-data class OtpVerify(val mobile: String, val code: String, val store: String? = null)
-data class TokenResponse(val token: String, val is_new: Boolean? = null)
+// v24: ورود (OTP و بازار) نسخه‌ی اپ را هم می‌فرستد.
+data class OtpVerify(
+    val mobile: String,
+    val code: String,
+    val store: String? = null,
+    val app_version_code: Int = 24,
+)
+// v24: پاکت هدیه‌ی ورود — eligible یعنی این کاربر پاکت دارد، claimed
+// یعنی گرفته شده، enabled یعنی از تنظیمات فعال است؛ سکه فقط با claim
+// (ضربه‌ی کاربر) داده می‌شود، نه خودکار موقع ورود.
+data class WelcomePacket(
+    val eligible: Boolean = false,
+    val claimed: Boolean = false,
+    val enabled: Boolean = false,
+    val coins: Int = 0,
+    val text: String? = null,
+)
+data class TokenResponse(
+    val token: String,
+    val is_new: Boolean? = null,
+    // v24: توکن تازه‌سازی + وضعیت پاکت هدیه + روشن‌بودن عکس هدیه‌ی ورود.
+    val refresh_token: String? = null,
+    val welcome_packet: WelcomePacket? = null,
+    val entry_gift_enabled: Boolean? = null,
+)
+// v24: تازه‌سازی نشست — POST auth/refresh.
+data class RefreshRequest(val refresh_token: String)
+data class RefreshResponse(val token: String, val refresh_token: String? = null)
+// v24: گرفتن پاکت هدیه — POST me/welcome-packet/claim. balance ممکن
+// است عدد سکه باشد یا آبجکت موجودی؛ هر دو خوانده می‌شوند.
+data class WelcomePacketClaimResponse(
+    val balance: JsonElement? = null,
+    val coins: Int = 0,
+) {
+    val balanceCoins: Int? get() = balanceCoinsOf(balance)
+}
+
+/** موجودی سکه از فیلد balance پاسخ سرور: عدد مستقیم یا آبجکت {coins}. */
+fun balanceCoinsOf(balance: JsonElement?): Int? {
+    if (balance == null || balance.isJsonNull) return null
+    return try {
+        when {
+            balance.isJsonPrimitive -> balance.asInt
+            balance.isJsonObject -> balance.asJsonObject.get("coins")?.asInt
+            else -> null
+        }
+    } catch (_: Exception) {
+        null
+    }
+}
 // v13: Bazaar native login — server creates/links a user by Bazaar accountId.
-data class BazaarLoginRequest(val account_id: String, val store: String? = null)
+data class BazaarLoginRequest(
+    val account_id: String,
+    val store: String? = null,
+    val app_version_code: Int = 24,
+)
 data class BazaarLinkRequest(val account_id: String, val store: String? = null)
 data class BazaarLinkResponse(val ok: Boolean)
 data class AppConfig(val min_app_version_code: Int = 0, val min_app_version_code_myket: Int = 0, val custom_prompt_coins: Int = 10)
-data class MeResponse(val mobile_masked: String)
+// v24: auth/me موجودی، اعتبار عکس رایگان و وضعیت پاکت هدیه را هم
+// می‌دهد؛ فیلدهای جدید nullable‌اند تا پاسخ قدیمی هم پارس شود.
+data class MeResponse(
+    val mobile_masked: String,
+    val balance: JsonElement? = null,
+    val free_image_credits: Int? = null,
+    val welcome_packet: WelcomePacket? = null,
+) {
+    val balanceCoins: Int? get() = balanceCoinsOf(balance)
+}
 data class FavoriteRequest(val world_id: Long)
 // v23: icon_url آیکون دسته از ادمین (افزایشی)؛ null/نبودن یعنی آیکون
 // داخلی خود اپ نشان داده می‌شود و پاسخ قدیمی هم پارس می‌شود.
@@ -266,6 +331,26 @@ data class RegenerateResponse(
 )
 data class DeviceTokenRequest(val token: String, val platform: String = "android")
 data class Announcement(val id: Long, val title: String, val body: String, val created_at: String? = null)
+// v24: آیتم یکپارچه‌ی باکس/بنر پرومو (promo_items در تنظیمات عمومی)؛
+// type = "box" یا "banner"، فعال‌سازی جدا برای هر فروشگاه/وب.
+data class PromoItem(
+    val id: Long = 0,
+    val type: String? = null,
+    val sort_order: Int = 0,
+    val enabled_bazaar: Boolean? = null,
+    val enabled_myket: Boolean? = null,
+    val enabled_web: Boolean? = null,
+    val title: String? = null,
+    val body: String? = null,
+    val icon_url: String? = null,
+    val image_url: String? = null,
+    val bazaar_url: String? = null,
+    val site_url: String? = null,
+    val custom_button_title: String? = null,
+    val custom_button_url: String? = null,
+    val button_title: String? = null,
+    val link_url: String? = null,
+)
 data class PublicSettings(
     val about_us: String = "",
     val support_info: String = "",
@@ -311,6 +396,17 @@ data class PublicSettings(
     // v23: «بهبود پرامپت» در عکس سفارشی — فقط «1» یعنی دکمه نشان
     // داده شود؛ «0» یا نبودن کلید یعنی دکمه اصلاً نیست.
     val custom_prompt_improve_enabled: String? = null,
+    // v24: نگهداری تصاویر + پاکت هدیه — فیلدهای رشته‌ای تنظیمات
+    // («1»/«0» و عدد به‌صورت رشته)؛ null یعنی کلید در پاسخ نیست.
+    val retention_paid_enabled: String? = null,
+    val retention_paid_days: String? = null,
+    val retention_free_enabled: String? = null,
+    val retention_free_hours: String? = null,
+    val welcome_packet_enabled: String? = null,
+    val welcome_packet_coins: String? = null,
+    val welcome_packet_text: String? = null,
+    // v24: باکس/بنر یکپارچه؛ خالی/نبودن یعنی رفتار قدیمی slot1_*.
+    val promo_items: List<PromoItem>? = null,
 )
 
 interface ApiService {
@@ -332,6 +428,15 @@ interface ApiService {
 
     @GET("auth/me")
     suspend fun me(): MeResponse
+
+    // v24: تازه‌سازی توکن (interceptor روی ۴۰۱ خودش صدایش می‌زند؛
+    // این متد برای کامل‌بودن قرارداد است).
+    @POST("auth/refresh")
+    suspend fun refresh(@Body b: RefreshRequest): RefreshResponse
+
+    // v24: گرفتن پاکت هدیه با ضربه‌ی کاربر؛ خطا یعنی گرفته نشد.
+    @POST("me/welcome-packet/claim")
+    suspend fun claimWelcomePacket(): WelcomePacketClaimResponse
 
     @GET("categories")
     suspend fun categories(): List<Category>
@@ -473,17 +578,130 @@ interface ApiService {
 }
 
 object Api {
-    private val authInterceptor = Interceptor { chain ->
-        val req = chain.request().newBuilder().apply {
-            token?.let { addHeader("Authorization", "Bearer $it") }
-        }.build()
-        chain.proceed(req)
+    /** v24: قفل تازه‌سازی توکن — چند درخواست هم‌زمانِ ۴۰۱ فقط یک
+     *  refresh می‌زنند و بقیه با توکن تازه تکرار می‌شوند. */
+    private val refreshLock = Any()
+
+    /** v24: یک بار POST auth/refresh با refresh_token ذخیره‌شده؛
+     *  موفق یعنی توکن (و refresh_token جدید) در Session نشست. با
+     *  کلاینتِ بدون interceptor صدا زده می‌شود تا حلقه نسازد. */
+    private fun refreshTokens(): Boolean {
+        val refreshToken = Session.refreshToken ?: return false
+        return try {
+            val body = JSONObject().put("refresh_token", refreshToken).toString()
+                .toRequestBody("application/json".toMediaType())
+            val req = Request.Builder().url("${BASE_URL}auth/refresh").post(body).build()
+            OkHttpClient().newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return false
+                val json = JSONObject(resp.body?.string() ?: return false)
+                val newToken = json.optString("token").takeIf { it.isNotBlank() }
+                    ?: return false
+                Session.token = newToken
+                json.optString("refresh_token").takeIf { it.isNotBlank() }?.let {
+                    Session.refreshToken = it
+                }
+                true
+            }
+        } catch (_: Exception) {
+            false
+        }
     }
+
+    /** احراز هویت + v24 تازه‌سازی روی ۴۰۱: درخواستِ ۴۰۱ یک بار با
+     *  توکن تازه تکرار می‌شود (نشان X-Auth-Retry جلوی حلقه را
+     *  می‌گیرد)؛ endpointهای auth مستثنا هستند تا خودِ ورود/رفرش
+     *  وارد چرخه نشود. شکست refresh یعنی همان پاسخ ۴۰۱ اصلی. */
+    private val authInterceptor = Interceptor { chain ->
+        val original = chain.request()
+        val sentToken = token
+        val req = original.newBuilder().apply {
+            sentToken?.let { header("Authorization", "Bearer $it") }
+        }.build()
+        val response = chain.proceed(req)
+        val path = original.url.encodedPath
+        if (response.code != 401 ||
+            original.header("X-Auth-Retry") != null ||
+            "/auth/" in path ||
+            Session.refreshToken == null
+        ) {
+            return@Interceptor response
+        }
+        val refreshed = synchronized(refreshLock) {
+            // اگر رشته‌ی دیگری همین حالا تازه کرده، دوباره refresh نزن.
+            if (token != null && token != sentToken) true else refreshTokens()
+        }
+        if (!refreshed || token == null) return@Interceptor response
+        response.close()
+        val retry = original.newBuilder()
+            .header("Authorization", "Bearer ${token}")
+            .header("X-Auth-Retry", "1")
+            .build()
+        chain.proceed(retry)
+    }
+
+    /** v24: بک‌اند بعضی پرچم‌ها/عددها را رشته‌ای می‌فرستد («1»/«45»)
+     *  و بعضی را واقعی (true/45)؛ Gson خام روی ناهماهنگی کل پاسخ را
+     *  می‌شکند، پس Boolean/Int/Long هر دو شکل را می‌پذیرند. */
+    private val flexibleBoolean = object : JsonDeserializer<Boolean> {
+        override fun deserialize(
+            json: JsonElement,
+            typeOfT: Type,
+            context: JsonDeserializationContext,
+        ): Boolean = when {
+            json.isJsonNull -> false
+            json.isJsonPrimitive && json.asJsonPrimitive.isBoolean -> json.asBoolean
+            json.isJsonPrimitive && json.asJsonPrimitive.isNumber -> json.asInt != 0
+            else -> json.asString.let {
+                it == "1" || it.equals("true", ignoreCase = true)
+            }
+        }
+    }
+    private val flexibleInt = object : JsonDeserializer<Int> {
+        override fun deserialize(
+            json: JsonElement,
+            typeOfT: Type,
+            context: JsonDeserializationContext,
+        ): Int = when {
+            json.isJsonNull -> 0
+            json.isJsonPrimitive && json.asJsonPrimitive.isNumber -> json.asInt
+            json.isJsonPrimitive && json.asJsonPrimitive.isBoolean ->
+                if (json.asBoolean) 1 else 0
+            else -> json.asString.toIntOrNull() ?: 0
+        }
+    }
+    private val flexibleLong = object : JsonDeserializer<Long> {
+        override fun deserialize(
+            json: JsonElement,
+            typeOfT: Type,
+            context: JsonDeserializationContext,
+        ): Long = when {
+            json.isJsonNull -> 0L
+            json.isJsonPrimitive && json.asJsonPrimitive.isNumber -> json.asLong
+            json.isJsonPrimitive && json.asJsonPrimitive.isBoolean ->
+                if (json.asBoolean) 1L else 0L
+            else -> json.asString.toLongOrNull() ?: 0L
+        }
+    }
+
+    private val gson = GsonBuilder()
+        .registerTypeAdapter(Boolean::class.java, flexibleBoolean)
+        .registerTypeAdapter(Boolean::class.javaPrimitiveType, flexibleBoolean)
+        .registerTypeAdapter(Int::class.java, flexibleInt)
+        .registerTypeAdapter(Int::class.javaPrimitiveType, flexibleInt)
+        .registerTypeAdapter(Long::class.java, flexibleLong)
+        .registerTypeAdapter(Long::class.javaPrimitiveType, flexibleLong)
+        .create()
+
+    /** کلاینت مشترک (با interceptor احراز/رفرش) — آپلود هم از همین
+     *  می‌گذرد تا ۴۰۱ آپلود هم یک بار refresh و تکرار شود. */
+    val client: OkHttpClient = OkHttpClient.Builder()
+        .addInterceptor(authInterceptor)
+        .build()
 
     val service: ApiService = Retrofit.Builder()
         .baseUrl(BASE_URL)
-        .client(OkHttpClient.Builder().addInterceptor(authInterceptor).build())
-        .addConverterFactory(GsonConverterFactory.create(GsonBuilder().create()))
+        .client(client)
+        .addConverterFactory(GsonConverterFactory.create(gson))
         .build()
         .create(ApiService::class.java)
 
@@ -509,7 +727,7 @@ object Api {
             .post(body)
             .build()
         return withContext(Dispatchers.IO) {
-            val resp = OkHttpClient().newCall(req).execute()
+            val resp = client.newCall(req).execute()
             if (!resp.isSuccessful) {
                 val bodyText = try {
                     resp.body?.string() ?: ""
@@ -564,4 +782,30 @@ fun friendlyGenerationError(raw: String?): String {
         return "ساخت ناموفق بود (خطای سرویس‌دهنده)؛ دوباره تلاش کن"
     }
     return "ناموفق تولید عکس"
+}
+
+/** v24: برچسب‌های نگهداری تصویر از تنظیمات عمومی — حذف رایگان فعال
+ *  و ساعت>۰ یعنی برچسب ساعت رایگان؛ حذف پولی فعال و روز>۰ یعنی
+ *  برچسب روز پولی؛ هر کدام غیرفعال/صفر/نبودن کلید باشد برچسبش
+ *  نمی‌آید و هر دو غیرفعال یعنی هیچ برچسبی. متن ثابت قدیمی
+ *  («فقط ۲۴ ساعت») دیگر نیست. */
+data class RetentionLabels(val free: String?, val paid: String?)
+
+fun retentionLabels(settings: PublicSettings?): RetentionLabels {
+    fun on(v: String?): Boolean =
+        v != null && v != "0" && !v.equals("false", ignoreCase = true)
+    val freeHours = settings?.retention_free_hours?.toIntOrNull() ?: 0
+    val paidDays = settings?.retention_paid_days?.toIntOrNull() ?: 0
+    return RetentionLabels(
+        free = if (on(settings?.retention_free_enabled) && freeHours > 0) {
+            "هدیه را دانلود کن؛ فقط $freeHours ساعت می‌ماند"
+        } else {
+            null
+        },
+        paid = if (on(settings?.retention_paid_enabled) && paidDays > 0) {
+            "فقط $paidDays روز می‌ماند؛ دانلودش کن"
+        } else {
+            null
+        },
+    )
 }

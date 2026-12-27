@@ -8,8 +8,9 @@ APP_FCM_SERVICE_ACCOUNT_FILE (نام env) خوانده می‌شود، آن هم
 
 وقتی کلید پیکربندی نشده/خوانا/معتبر نیست، FcmNotConfigured بالا
 می‌آید تا روت آن را به HTTP 503 با {"error": "fcm_not_configured"}
-تبدیل کند. پیام‌ها data-only هستند (بدون notification) تا اپ خودش
-نمایششان را کنترل کند. توکن‌های منقضی‌شده (UNREGISTERED یا
+تبدیل کند. پیام‌های بدون عکس data-only هستند (بدون notification)
+تا اپ خودش نمایششان را کنترل کند؛ پوش عکس‌دار (نسخه‌ی ۲۴) علاوه بر
+data.image_url، ‏notification با title/body/image هم دارد. توکن‌های منقضی‌شده (UNREGISTERED یا
 INVALID_ARGUMENT) حذف نمی‌شوند — فقط در stale_tokens برگردانده
 می‌شوند تا فراخواننده آن‌ها را پاک کند.
 
@@ -153,7 +154,62 @@ def ensure_configured():
     _load_service_account()
 
 
-def _send_one_via(session, project_id, access_token, device_token, title, body):
+def _message_payload(device_token, title, body, image_url=None):
+    """بدنه‌ی پیام FCM v1؛ بدون عکس دقیقاً رفتار فعلی (data-only).
+
+    با عکس (نسخه‌ی ۲۴): data.image_url برای اپ و notification.image
+    برای نمایش سیستمی/پس‌زمینه هر دو فرستاده می‌شوند.
+    """
+    data = {"title": title, "body": body}
+    message = {"token": device_token, "data": data}
+    image_url = (image_url or "").strip() if isinstance(image_url, str) else ""
+    if image_url:
+        data["image_url"] = image_url
+        message["notification"] = {
+            "title": title,
+            "body": body,
+            "image": image_url,
+        }
+    return {"message": message}
+
+
+def _image_url_from_send_record(title, body):
+    """عکس پوش از ردیف ارسال (نسخه‌ی ۲۴).
+
+    روت ادمین image_url را در AppNotificationSend ذخیره می‌کند و
+    تسک Celery موجود فقط (job_id, title, body) را می‌شناسد؛ پس اگر
+    فراخواننده image_url نداده باشد، تازه‌ترین ردیف queued/sending
+    با همان عنوان/متن و عکس غیرخالی خوانده می‌شود. نبودن ردیف/جدول
+    یا هر خطا یعنی بدون عکس (رفتار فعلی) — ارسال هرگز به‌خاطر عکس
+    نمی‌خوابد.
+    """
+    try:
+        from ..extensions import db
+        from ..models import AppNotificationSend
+
+        row = (
+            AppNotificationSend.query.filter(
+                AppNotificationSend.title == title,
+                AppNotificationSend.body == body,
+                AppNotificationSend.status.in_(("queued", "sending")),
+                AppNotificationSend.image_url.isnot(None),
+                AppNotificationSend.image_url != "",
+            )
+            .order_by(AppNotificationSend.id.desc())
+            .first()
+        )
+        return row.image_url if row else None
+    except Exception:  # noqa: BLE001 — عکس اختیاری است؛ ارسال ادامه دارد
+        try:
+            from ..extensions import db
+
+            db.session.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+        return None
+
+
+def _send_one_via(session, project_id, access_token, device_token, title, body, image_url=None):
     """ارسال یک پیام data-only از راه session مشترک؛
     (ok, error_status, http_status) برمی‌گرداند. خطای شبکه (False,
     None, 0) است، نه استثنا — تا یک توکن، بقیه را نکشد."""
@@ -167,12 +223,7 @@ def _send_one_via(session, project_id, access_token, device_token, title, body):
                 "Authorization": f"Bearer {access_token}",
                 "Content-Type": "application/json",
             },
-            json={
-                "message": {
-                    "token": device_token,
-                    "data": {"title": title, "body": body},
-                }
-            },
+            json=_message_payload(device_token, title, body, image_url),
             timeout=15,
         )
     except requests.RequestException:
@@ -189,7 +240,7 @@ def _send_one_via(session, project_id, access_token, device_token, title, body):
 
 def _send_token_parallel(
     session, project_id, token_holder, refresh_lock, creds,
-    device_token, title, body,
+    device_token, title, body, image_url=None,
 ):
     """ارسال یک توکن در رشته‌ی موازی؛ (ok, error_status) برمی‌گرداند.
 
@@ -204,7 +255,8 @@ def _send_token_parallel(
     try:
         used_token = token_holder["token"]
         ok, status, http_status = _send_one_via(
-            session, project_id, used_token, device_token, title, body
+            session, project_id, used_token, device_token, title, body,
+            image_url,
         )
         if ok:
             return True, None
@@ -221,7 +273,7 @@ def _send_token_parallel(
                         return False, status
             ok, status, _ = _send_one_via(
                 session, project_id, token_holder["token"],
-                device_token, title, body,
+                device_token, title, body, image_url,
             )
             return ok, status
         if http_status == 429:
@@ -229,7 +281,7 @@ def _send_token_parallel(
                 time.sleep(delay)
                 ok, status, http_status = _send_one_via(
                     session, project_id, token_holder["token"],
-                    device_token, title, body,
+                    device_token, title, body, image_url,
                 )
                 if ok or http_status != 429:
                     return ok, status
@@ -240,7 +292,7 @@ def _send_token_parallel(
         return False, None
 
 
-def send_push_multicast(tokens, title, body):
+def send_push_multicast(tokens, title, body, image_url=None):
     """ارسال پوش به فهرست توکن‌ها با ارسال‌های تکی موازی FCM v1.
 
     خروجی مثل send_push_to_tokens است: {"sent", "failed", "total",
@@ -252,6 +304,8 @@ def send_push_multicast(tokens, title, body):
     tokens = list(tokens or [])
     if not tokens:
         return {"sent": 0, "failed": 0, "total": 0, "stale_tokens": []}
+    if not image_url:
+        image_url = _image_url_from_send_record(title, body)
     project_id, client_email, private_key = _load_service_account()
     token_holder = {"token": _get_access_token(client_email, private_key)}
     refresh_lock = threading.Lock()
@@ -268,6 +322,7 @@ def send_push_multicast(tokens, title, body):
                         tok,
                         title,
                         body,
+                        image_url,
                     ),
                     tokens,
                 )
@@ -296,7 +351,7 @@ def send_push_multicast(tokens, title, body):
     }
 
 
-def _send_one(project_id, access_token, device_token, title, body):
+def _send_one(project_id, access_token, device_token, title, body, image_url=None):
     """ارسال یک پیام data-only؛ (ok, error_status, http_status) برمی‌گرداند."""
     url = (
         f"https://fcm.googleapis.com/v1/projects/{project_id}/messages:send"
@@ -307,12 +362,7 @@ def _send_one(project_id, access_token, device_token, title, body):
             "Authorization": f"Bearer {access_token}",
             "Content-Type": "application/json",
         },
-        json={
-            "message": {
-                "token": device_token,
-                "data": {"title": title, "body": body},
-            }
-        },
+        json=_message_payload(device_token, title, body, image_url),
         timeout=15,
     )
     if resp.status_code == 200:
@@ -325,7 +375,7 @@ def _send_one(project_id, access_token, device_token, title, body):
     return False, status, resp.status_code
 
 
-def send_push_to_tokens(tokens, title, body):
+def send_push_to_tokens(tokens, title, body, image_url=None):
     """ارسال پوش به فهرست توکن‌ها.
 
     برمی‌گرداند: {"sent": n, "failed": m, "total": t,
@@ -337,13 +387,15 @@ def send_push_to_tokens(tokens, title, body):
     نمی‌شود (فقط شمارش).
     """
     tokens = list(tokens or [])
+    if not image_url:
+        image_url = _image_url_from_send_record(title, body)
     project_id, client_email, private_key = _load_service_account()
     access_token = _get_access_token(client_email, private_key)
     sent = failed = 0
     stale_tokens = []
     for device_token in tokens:
         ok, status, http_status = _send_one(
-            project_id, access_token, device_token, title, body
+            project_id, access_token, device_token, title, body, image_url
         )
         if not ok and http_status == 401:
             # access token منقضی/نامعتبر: یک بار تازه می‌کنیم و همان
@@ -351,7 +403,8 @@ def send_push_to_tokens(tokens, title, body):
             _invalidate_cached_token()
             access_token = _get_access_token(client_email, private_key)
             ok, status, _ = _send_one(
-                project_id, access_token, device_token, title, body
+                project_id, access_token, device_token, title, body,
+                image_url,
             )
         if ok:
             sent += 1

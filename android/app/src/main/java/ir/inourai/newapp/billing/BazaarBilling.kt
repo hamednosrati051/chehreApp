@@ -31,11 +31,14 @@ import ir.inourai.newapp.data.BalanceStore
 import ir.inourai.newapp.data.CreatePendingPurchaseRequest
 import ir.inourai.newapp.data.PurchaseVerifyRequest
 import ir.inourai.newapp.data.Session
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
+import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -550,12 +553,17 @@ open class StoreBilling(
      *  ردیف قدیمیِ بدون packId؛ وریفایش با بازیابیِ owned انجام
      *  می‌شود، نه اینجا.
      *  بعد از consume موفق، توکنِ ذخیره‌شده‌ی همین خرید پاک می‌شود. */
+    /** v24: وریفای‌ها سریال‌اند — خرید تازه، وریفایِ دوباره و
+     *  بازیابیِ owned هم‌زمان روی یک توکن نمی‌افتند (consume دوم
+     *  خطای الکی نمی‌دهد). وریفای سروری همچنان idempotent است. */
+    private val verifyMutex = Mutex()
+
     suspend fun verifyAndConsume(
         context: Context,
         purchase: OwnedPurchase,
         packId: Long? = null,
         pendingId: Long? = null,
-    ): Int {
+    ): Int = verifyMutex.withLock {
         val resolvedPackId = packId
             ?: throw IllegalArgumentException("verifyAndConsume requires packId")
         val resp = Api.service.verifyPurchase(
@@ -576,21 +584,104 @@ open class StoreBilling(
         // همین‌جا می‌گذرند، پس هر سه همین رفتار را دارند.
         BalanceStore.updateCoins(resp.balance)
         consume(context, purchase.purchaseToken)
-        clearPersistedUnverifiedPurchase(context)
-        return resp.gift_coins
+        // v24: فقط همین توکن از لیست ذخیره‌شده برداشته می‌شود؛
+        // بقیه‌ی خریدهای در انتظار سر جایشان می‌مانند.
+        removePersistedUnverifiedPurchase(context, purchase.purchaseToken)
+        resp.gift_coins
     }
 
-    /** v19 (5): توکن خریدِ وریفای‌نشده را همان لحظه‌ای که خرید موفق
-     *  می‌شود ذخیره می‌کند (SharedPreferences جدا) تا اگر اپ پیش از
-     *  وریفای بسته/کشته شد، در resume بعدی دوباره وریفای شود.
-     *  فقط یک خریدِ در انتظار نگه داشته می‌شود (آخرین)؛ وریفای
-     *  سروری idempotent است، پس تلاشِ دوباره بی‌خطر است.
-     *  v20 (2): packId هم با توکن ذخیره می‌شود تا وریفایِ دوباره
-     *  بدون packs() انجام شود.
-     *  v21 (3): pendingId هم با توکن ذخیره می‌شود تا وریفایِ دوباره
-     *  همان ردیف pending را وصل کند و سرور ردیف تازه‌ی یتیم نسازد
-     *  (قبلاً pendingId فقط در حافظه‌ی موقت شیت بود و با ساخته‌شدنِ
-     *  دوباره‌ی شیت یا وریفای از resume گم می‌شد). */
+    /** v24: خریدهای وریفای‌نشده به‌صورت لیست در SharedPreferences
+     *  نگه داشته می‌شوند (چند توکن هم‌زمان)، نه تک‌اسلات قبلی که
+     *  خرید دوم اولی را گم می‌کرد. قالب: JSONArray از آبجکت‌های
+     *  {purchase_token, sku, purchase_data, signature, pack_id,
+     *  pending_id}. ردیف تک‌اسلات نسخه‌های قبل (کلیدهای جدا) در
+     *  اولین خواندن به لیست مهاجرت می‌کند و چیزی از دست نمی‌رود. */
+    private data class PersistedPurchase(
+        val purchase: OwnedPurchase,
+        val packId: Long?,
+        val pendingId: Long?,
+    )
+
+    private fun pendingVerifyPrefs(context: Context) =
+        context.getSharedPreferences("chehre_pending_verify", Context.MODE_PRIVATE)
+
+    private fun savePersistedPurchases(context: Context, items: List<PersistedPurchase>) {
+        val arr = JSONArray()
+        for (item in items) {
+            val obj = JSONObject()
+                .put("purchase_token", item.purchase.purchaseToken)
+                .put("sku", item.purchase.sku)
+                .put("purchase_data", item.purchase.purchaseData)
+                .put("signature", item.purchase.signature)
+            if (item.packId != null) obj.put("pack_id", item.packId)
+            if (item.pendingId != null) obj.put("pending_id", item.pendingId)
+            arr.put(obj)
+        }
+        pendingVerifyPrefs(context).edit()
+            .putString("unverified_purchases_json", arr.toString())
+            // کلیدهای تک‌اسلات قدیمی بعد از مهاجرت/نوشتن لیست می‌روند
+            // تا دوباره خوانده و تکراری نشوند.
+            .remove("purchase_token").remove("sku").remove("purchase_data")
+            .remove("signature").remove("pack_id").remove("pending_id")
+            .apply()
+    }
+
+    private fun loadPersistedPurchases(context: Context): List<PersistedPurchase> {
+        return try {
+            val prefs = pendingVerifyPrefs(context)
+            val json = prefs.getString("unverified_purchases_json", null)
+            if (json != null) {
+                val arr = JSONArray(json)
+                val out = mutableListOf<PersistedPurchase>()
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val token = obj.optString("purchase_token").takeIf { it.isNotBlank() }
+                        ?: continue
+                    val data = obj.optString("purchase_data").takeIf { it.isNotBlank() }
+                        ?: continue
+                    out += PersistedPurchase(
+                        purchase = OwnedPurchase(
+                            purchaseToken = token,
+                            sku = obj.optString("sku"),
+                            purchaseData = data,
+                            signature = obj.optString("signature"),
+                        ),
+                        packId = obj.optLong("pack_id", -1L).takeIf { it >= 0 },
+                        pendingId = obj.optLong("pending_id", -1L).takeIf { it >= 0 },
+                    )
+                }
+                return out
+            }
+            // مهاجرت تک‌اسلات قدیمی (v19-v23) به لیست، بدون از دست رفتن.
+            val token = prefs.getString("purchase_token", null) ?: return emptyList()
+            val data = prefs.getString("purchase_data", null) ?: return emptyList()
+            val migrated = listOf(
+                PersistedPurchase(
+                    purchase = OwnedPurchase(
+                        purchaseToken = token,
+                        sku = prefs.getString("sku", "") ?: "",
+                        purchaseData = data,
+                        signature = prefs.getString("signature", "") ?: "",
+                    ),
+                    // ردیف‌های پیش از v20 شناسه‌ی پک و پیش از v21 شناسه‌ی pending ندارند.
+                    packId = prefs.getLong("pack_id", -1L).takeIf { it >= 0 },
+                    pendingId = prefs.getLong("pending_id", -1L).takeIf { it >= 0 },
+                ),
+            )
+            savePersistedPurchases(context, migrated)
+            migrated
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    /** v19 (5): توکن خریدِ وریفای‌نشده همان لحظه‌ی موفقیت خرید
+     *  ذخیره می‌شود تا اگر اپ پیش از وریفای بسته/کشته شد، بعداً
+     *  دوباره وریفای شود. v24: به لیست اضافه می‌شود (همان توکن
+     *  دوباره ذخیره شود، ردیفش به‌روز می‌شود نه تکراری)؛ packId و
+     *  pendingId هم با توکن می‌مانند تا وریفایِ دوباره بدون packs()
+     *  و با همان ردیف pending انجام شود. وریفای سروری idempotent
+     *  است، پس تلاشِ دوباره بی‌خطر است. */
     fun persistUnverifiedPurchase(
         context: Context,
         purchase: OwnedPurchase,
@@ -598,71 +689,73 @@ open class StoreBilling(
         pendingId: Long? = null,
     ) {
         try {
-            val editor = context.getSharedPreferences("chehre_pending_verify", Context.MODE_PRIVATE)
-                .edit()
-                .putString("purchase_token", purchase.purchaseToken)
-                .putString("sku", purchase.sku)
-                .putString("purchase_data", purchase.purchaseData)
-                .putString("signature", purchase.signature)
-            if (packId != null) editor.putLong("pack_id", packId) else editor.remove("pack_id")
-            if (pendingId != null) editor.putLong("pending_id", pendingId) else editor.remove("pending_id")
-            editor.apply()
+            val existing = loadPersistedPurchases(context)
+            val items = existing
+                .filter { it.purchase.purchaseToken != purchase.purchaseToken }
+                .toMutableList()
+            // packId/pendingId خالی یعنی مقدار ذخیره‌شده‌ی قبلی همان
+            // توکن حفظ شود (persist درونی SDK pending را نمی‌شناسد).
+            val previous = existing
+                .firstOrNull { it.purchase.purchaseToken == purchase.purchaseToken }
+            items += PersistedPurchase(
+                purchase = purchase,
+                packId = packId ?: previous?.packId,
+                pendingId = pendingId ?: previous?.pendingId,
+            )
+            savePersistedPurchases(context, items)
+        } catch (_: Exception) {
+        }
+    }
+
+    /** v24: فقط یک توکن از لیست برداشته می‌شود (بعد از وریفای+consume موفق همان خرید). */
+    fun removePersistedUnverifiedPurchase(context: Context, purchaseToken: String) {
+        try {
+            val items = loadPersistedPurchases(context)
+                .filter { it.purchase.purchaseToken != purchaseToken }
+            savePersistedPurchases(context, items)
         } catch (_: Exception) {
         }
     }
 
     fun clearPersistedUnverifiedPurchase(context: Context) {
         try {
-            context.getSharedPreferences("chehre_pending_verify", Context.MODE_PRIVATE)
-                .edit().clear().apply()
+            pendingVerifyPrefs(context).edit().clear().apply()
         } catch (_: Exception) {
         }
     }
 
-    private fun loadPersistedUnverifiedPurchase(context: Context): Triple<OwnedPurchase, Long?, Long?>? {
-        return try {
-            val prefs = context.getSharedPreferences(
-                "chehre_pending_verify",
-                Context.MODE_PRIVATE,
-            )
-            val token = prefs.getString("purchase_token", null) ?: return null
-            val data = prefs.getString("purchase_data", null) ?: return null
-            val purchase = OwnedPurchase(
-                purchaseToken = token,
-                sku = prefs.getString("sku", "") ?: "",
-                purchaseData = data,
-                signature = prefs.getString("signature", "") ?: "",
-            )
-            // ردیف‌های ذخیره‌شده‌ی پیش از v20 شناسه‌ی پک ندارند (-1 یعنی ندارد).
-            val packId = prefs.getLong("pack_id", -1L).takeIf { it >= 0 }
-            // ردیف‌های ذخیره‌شده‌ی پیش از v21 شناسه‌ی pending ندارند.
-            val pendingId = prefs.getLong("pending_id", -1L).takeIf { it >= 0 }
-            Triple(purchase, packId, pendingId)
-        } catch (_: Exception) {
-            null
-        }
-    }
-
-    /** v19 (5): وریفایِ دوباره‌ی توکنِ ذخیره‌شده (اگر هست)؛ true یعنی
-     *  چیزی برای وریفای بود و موفق شد. خطا پرتاب می‌شود تا فراخواننده
-     *  در resume بعدی دوباره تلاش کند (توکن پاک نمی‌شود).
-     *  v20 (2): packId ذخیره‌شده با توکن می‌آید — بدون packs().
-     *  اگر ردیف قدیمیِ بدون packId بود، اینجا وریفای نمی‌شود؛
-     *  بازیابیِ owned در همان resume آن را وریفای می‌کند.
-     *  v21 (3): pendingId ذخیره‌شده هم با توکن می‌آید تا وریفایِ
-     *  دوباره همان ردیف pending را وصل کند، نه اینکه ردیف تازه بسازد. */
+    /** v19 (5): وریفایِ دوباره‌ی توکن‌های ذخیره‌شده؛ true یعنی
+     *  دست‌کم یکی موفق شد. v24: روی همه‌ی لیست تلاش می‌شود؛ شکست
+     *  هر کدام بعد از تلاش روی بقیه پرتاب می‌شود تا فراخواننده در
+     *  رزوم/بازکردن بعدی دوباره تلاش کند (توکن‌های ناموفق پاک
+     *  نمی‌شوند). ردیف قدیمیِ بدون packId این‌جا وریفای نمی‌شود؛
+     *  بازیابیِ owned آن را وریفای می‌کند. */
     suspend fun retryPendingVerify(context: Context): Boolean {
-        val (purchase, packId, pendingId) = loadPersistedUnverifiedPurchase(context) ?: return false
-        if (packId == null) {
-            Log.w(
-                "ChehreSazBilling",
-                "retryPendingVerify: persisted purchase has no packId (pre-v20 row); " +
-                    "leaving it for owned-purchase recovery",
-            )
-            return false
+        val items = loadPersistedPurchases(context)
+        if (items.isEmpty()) return false
+        var recovered = 0
+        var firstFailure: Exception? = null
+        for ((purchase, packId, pendingId) in items) {
+            if (packId == null) {
+                Log.w(
+                    "ChehreSazBilling",
+                    "retryPendingVerify: persisted purchase has no packId (pre-v20 row); " +
+                        "leaving it for owned-purchase recovery",
+                )
+                continue
+            }
+            try {
+                verifyAndConsume(context, purchase, packId = packId, pendingId = pendingId)
+                recovered++
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (firstFailure == null) firstFailure = e
+                Log.e("ChehreSazBilling", "retryPendingVerify failed for sku=${purchase.sku}", e)
+            }
         }
-        verifyAndConsume(context, purchase, packId = packId, pendingId = pendingId)
-        return true
+        if (firstFailure != null) throw firstFailure
+        return recovered > 0
     }
 
     /** v16: ساخت ردیف pending روی سرور پیش از بازشدن پرداخت استور.
@@ -691,13 +784,36 @@ open class StoreBilling(
         var firstFailure: Exception? = null
         var failures = 0
         // v20 (1): موجودی اول؛ شکستِ query یعنی «چیزی برای بازیابی نیست».
-        val owned = try {
-            getOwnedPurchases(context)
-        } catch (e: Exception) {
+        // v24: query خریدهای مصرف‌نشده تا ۳ بار با مکث پلکانی تلاش
+        // می‌شود (بازار: getPurchasedProducts پولاکی؛ مایکت:
+        // queryInventory داخل MyketStoreBilling خودش همین تلاش را
+        // دارد و در نهایت فهرست خالی می‌دهد، پس این‌جا دوباره
+        // تلاش نمی‌شود).
+        var owned: List<OwnedPurchase>? = null
+        var queryFailure: Exception? = null
+        for (attempt in 1..3) {
+            try {
+                owned = getOwnedPurchases(context)
+                queryFailure = null
+                break
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                queryFailure = e
+                Log.w(
+                    "ChehreSazBilling",
+                    "recoverPurchases: inventory query attempt $attempt/3 failed",
+                    e,
+                )
+                if (attempt < 3) delay(attempt * 1000L)
+            }
+        }
+        if (owned == null) {
             Log.w(
                 "ChehreSazBilling",
-                "recoverPurchases: inventory query failed, treating as nothing to recover",
-                e,
+                "recoverPurchases: inventory query failed after retries, " +
+                    "treating as nothing to recover",
+                queryFailure,
             )
             return 0
         }
@@ -713,7 +829,12 @@ open class StoreBilling(
             try {
                 val packId = packIdsBySku[purchase.sku]
                     ?: throw RuntimeException("unknown sku: ${purchase.sku}")
-                verifyAndConsume(context, purchase, packId = packId)
+                // v24: اگر همین توکن در لیست ذخیره‌شده هست، ردیف
+                // pending خودش وصل می‌شود.
+                val pendingId = loadPersistedPurchases(context)
+                    .firstOrNull { it.purchase.purchaseToken == purchase.purchaseToken }
+                    ?.pendingId
+                verifyAndConsume(context, purchase, packId = packId, pendingId = pendingId)
                 recovered++
             } catch (e: Exception) {
                 failures++

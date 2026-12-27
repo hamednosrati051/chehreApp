@@ -254,9 +254,17 @@ fun App(initialGenId: Long = -1L) {
     // v16: شکست دیگر بی‌صدا بلعیده نمی‌شود — لاگ می‌شود و بنر خطا به
     // کاربر نشان داده می‌شود تا خرید گم‌شده دیده شود، نه پنهان.
     var recoveryError by remember { mutableStateOf<String?>(null) }
+    // v24: این اثر با عوض‌شدن توکن (ورود تازه) هم دوباره اجرا
+    // می‌شود، پس بازیابی بعد از ورود هم همین‌جاست: اول توکن‌های
+    // ذخیره‌شده، بعد خریدهای مصرف‌نشده‌ی استور.
     LaunchedEffect(Session.token) {
         if (Session.token != null) {
             scope.launch {
+                try {
+                    Billing.retryPendingVerify(context)
+                } catch (e: Exception) {
+                    Log.e("ChehreSaz", "retryPendingVerify failed", e)
+                }
                 try {
                     Billing.recoverPurchases(context)
                 } catch (e: Exception) {
@@ -531,6 +539,9 @@ fun App(initialGenId: Long = -1L) {
                         // v20: آیکون جستجوی بالای خانه مستقیم به
                         // صفحه‌ی جستجو می‌رود (بدون ضربه‌ی اضافه).
                         onSearch = { goToTab(Dest.SEARCH) },
+                        // v24: نشان سکه/شیت خرید خانه برای کاربر
+                        // واردنشده به ورود می‌رود.
+                        onLogin = { nav.navigate(Dest.LOGIN) },
                     )
                 }
                 composable(Dest.CUSTOM_PROMPT) {

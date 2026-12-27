@@ -98,6 +98,22 @@ fun PacksSheet(
     // دکمه‌ی استور: بازار همان «خرید» قبلی؛ مایکت «پرداخت با مایکت».
     val storeButtonLabel = if (isMyket) "پرداخت با مایکت" else "خرید"
 
+    // v24: بازیابی خرید هنگام بازکردن صفحه‌ی خرید — توکن‌های
+    // ذخیره‌شده و خریدهای مصرف‌نشده‌ی استور (هر دو فروشگاه) وریفای
+    // می‌شوند؛ موفقیت یعنی موجودی تازه شده و onPurchased صدا زده
+    // می‌شود. شکست بی‌صداست و در تلاش بعدی (رزوم/بازکردن دوباره)
+    // دوباره امتحان می‌شود.
+    LaunchedEffect(Unit) {
+        if (loggedIn) {
+            try {
+                val retried = Billing.retryPendingVerify(context)
+                val recovered = Billing.recoverPurchases(context)
+                if (retried || recovered > 0) onPurchased()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     LaunchedEffect(Unit) {
         packs = try {
             packsLoadFailed = false
@@ -384,7 +400,7 @@ fun PacksSheet(
                                     onClick = { buyZibal(p) },
                                     enabled = buyingSku == null,
                                 ) {
-                                    Text(if (buyingSku == p.bazaar_sku) "در حال انتقال…" else "پرداخت با زیبال")
+                                    Text(if (buyingSku == p.bazaar_sku) "در حال انتقال…" else "پرداخت")
                                 }
                             }
                             // v17 فالبک یک‌باره: بعد از خطای واقعی یک درگاه،
