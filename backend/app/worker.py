@@ -77,15 +77,15 @@ def _to_jpeg(data):
         return data, None
 
 
-# مهلت مدل اول هدیه ۹۰ ثانیه است (۲۰۲۶-۱۲-۲۷ موقتاً ۱۵۰ شد چون
-# مدل ۳۰ اول زنجیره‌ی رایگان بود؛ با برگشت زنجیره به Cloudflare و
-# مسیر اروپا، به دستور حامد دوباره ۹۰ شد تا فالبک زودتر برسد).
-# فالبک‌های رایگان مهلت کوتاهِ بودجه‌ای دارند: کل زنجیره زیر سقف
-# ۲۵۰ ثانیه‌ای سویپر تمام می‌شود و اسلات ورکر با تایم‌اوت
-# ۳۰۰ ثانیه‌ای گیر نمی‌کند.
-GIFT_FIRST_MODEL_TIMEOUT = 90
+# مهلت‌های تولید رایگان (دستور حامد ۲۰۲۶-۱۲-۲۷): مدل اول ۶۰ ثانیه،
+# فالبک‌ها داخل سقف کل ۱۲۰ ثانیه از شروع اجرا؛ اگر تا ۱۲۰ ثانیه
+# جواب نیامد ورکر درخواست رایگان را تمام می‌کند. مدل‌های Cloudflare
+# از مسیر اروپا چند ثانیه‌ای جواب می‌دهند، پس سقف کوتاه‌تر یعنی
+# کاربر رایگان کمتر معطل می‌شود و اسلات ورکر زودتر آزاد می‌شود.
+# مهلت پولی دست نخورده: مدل اول ۱۵۰ و سقف سویپر ۲۵۰ ثانیه.
+GIFT_FIRST_MODEL_TIMEOUT = 60
 GIFT_FALLBACK_MAX_TIMEOUT = 60
-GIFT_CHAIN_BUDGET = 235
+GIFT_CHAIN_BUDGET = 120
 PAID_FIRST_MODEL_TIMEOUT = 150
 
 
@@ -296,8 +296,10 @@ def process_image_job(generation_id):
         if not gen:
             return
         gen.status = "processing"
-        # ساعت شروع واقعی اجرا — سویپر ۲۵۰ ثانیه را از اینجا می‌سنجد،
+        # ساعت شروع واقعی اجرا — سویپر سقف را از اینجا می‌سنجد،
         # نه از created_at (رفع ۲۰۲۶-۱۱-۳۰: انتظار در صف بودجه را می‌خورد).
+        # بودجه‌ی ۱۲۰ ثانیه‌ای زنجیره‌ی رایگان هم از همین لحظه است.
+        job_started = time.monotonic()
         gen.started_at = datetime.datetime.utcnow()
         db.session.commit()
         try:
@@ -343,15 +345,27 @@ def process_image_job(generation_id):
                             m, prompt, timeout=timeout
                         )
 
-                gift_started = time.monotonic()
                 try:
-                    # تلاش اول نسل هدیه مهلت ۱۵۰ ثانیه‌ای دارد؛ فالبک‌ها
-                    # بودجه‌ی باقی‌مانده تا سقف زنجیره را قسمت می‌کنند.
-                    out = (
-                        run(model, GIFT_FIRST_MODEL_TIMEOUT)
-                        if gift_chain
-                        else run(model, PAID_FIRST_MODEL_TIMEOUT)
-                    )
+                    # تلاش اول نسل رایگان مهلت ۶۰ ثانیه‌ای دارد (و هرگز
+                    # از بودجه‌ی باقی‌مانده‌ی سقف کل ۱۲۰ بیشتر نمی‌شود)؛
+                    # فالبک‌ها بودجه‌ی باقی‌مانده را قسمت می‌کنند.
+                    if gift_chain:
+                        remaining = GIFT_CHAIN_BUDGET - (
+                            time.monotonic() - job_started
+                        )
+                        if remaining <= 0:
+                            raise TimeoutError(
+                                "free generation timed out (120s budget)"
+                            )
+                        out = run(
+                            model,
+                            max(
+                                1,
+                                min(GIFT_FIRST_MODEL_TIMEOUT, int(remaining)),
+                            ),
+                        )
+                    else:
+                        out = run(model, PAID_FIRST_MODEL_TIMEOUT)
                 except Exception as first_exc:
                     print(f"gen {gen.id} model {gen.model_id} failed: {first_exc}", flush=True)
                     # هدیه: زنجیره‌ی مدل‌های هدیه (اسلات ۱ تا ۵) را به
@@ -374,11 +388,16 @@ def process_image_job(generation_id):
                         try:
                             if gift_chain:
                                 remaining = GIFT_CHAIN_BUDGET - (
-                                    time.monotonic() - gift_started
+                                    time.monotonic() - job_started
                                 )
+                                if remaining <= 0:
+                                    raise TimeoutError(
+                                        "free generation timed out "
+                                        "(120s budget)"
+                                    )
                                 left = len(candidates) - idx
                                 cand_timeout = max(
-                                    5,
+                                    1,
                                     min(
                                         GIFT_FALLBACK_MAX_TIMEOUT,
                                         int(remaining // left),

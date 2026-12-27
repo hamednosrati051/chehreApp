@@ -474,6 +474,16 @@ def reconcile_zibal_purchases():
 
 STALE_GENERATION_SECONDS = 250
 
+# سقف سویپر برای تولید رایگان (دستور حامد ۲۰۲۶-۱۲-۲۷): بودجه‌ی
+# زنجیره‌ی رایگان در ورکر ۱۲۰ ثانیه است؛ سویپر با ۱۵ ثانیه حاشیه
+# (مثل پولی: زنجیره ۲۳۵، سویپر ۲۵۰) در ۱۳۵ ثانیه تور ایمنی است تا
+# تحویلِ جوابِ رسیده در لحظه‌ی آخر را نکشد. پولی همان ۲۵۰ می‌ماند.
+FREE_STALE_GENERATION_SECONDS = 135
+
+FREE_STALE_GENERATION_ERROR = (
+    "free generation timed out (stale for more than 135s)"
+)
+
 # سقف انتظار در صف برای ردیف‌های queued (تسک Celeryشان مرده باشد):
 # ۱۵ دقیقه — خیلی بیشتر از انتظار سالم در صفِ شلوغ، ولی جلوی گیرکردن
 # ابدی ردیفی که تسکش گم شده را می‌گیرد (رفع ۲۰۲۶-۱۱-۳۰).
@@ -495,9 +505,13 @@ def fail_stale_generations(older_than_s=STALE_GENERATION_SECONDS):
     پرووایدر گیر کرده (مثل نسل ۱۱۲۵ که ری‌استارت ورکر وسط دیپلوی
     کشتش). ردیف queued فقط وقتی مرده می‌شود که از created_at آن بیشتر
     از QUEUED_STALE_GENERATION_SECONDS (۱۵ دقیقه) گذشته باشد؛ انتظار
-    سالم در صفِ شلوغ بودجه‌ی ۲۵۰ ثانیه را نمی‌خورد. ردیف processing
-    بدون started_at (برداشته‌شده پیش از این تغییر) با created_at
-    سنجیده می‌شود تا تورِ ایمنی قدیمی در گذار حفظ شود. هر ردیف failed
+    سالم در صفِ شلوغ بودجه را نمی‌خورد. سقف processing برای پولی
+    older_than_s (۲۵۰) و برای رایگانِ تصویری
+    FREE_STALE_GENERATION_SECONDS (۱۳۵) است؛ رایگان از نبودن سطر
+    spend در دفتر سکه فهمیده می‌شود (همان قانون refund). ردیف
+    processing بدون started_at (برداشته‌شده پیش از این تغییر) با
+    created_at سنجیده می‌شود تا تورِ ایمنی قدیمی در گذار حفظ شود.
+    هر ردیف failed
     می‌شود + completed_at می‌خورد + اگر شارژ شده بود رزرو برمی‌گردد
     (refund_reservation؛ سکه یا اعتبار هدیه) تا کاربر بتواند دوباره
     بزند؛ اپ با دیدن failed حلقه‌ی نظرسنجی را می‌شکند و «ناموفق تولید
@@ -508,6 +522,12 @@ def fail_stale_generations(older_than_s=STALE_GENERATION_SECONDS):
 
     now = datetime.datetime.utcnow()
     cutoff = now - datetime.timedelta(seconds=older_than_s)
+    free_cutoff = now - datetime.timedelta(
+        seconds=FREE_STALE_GENERATION_SECONDS
+    )
+    # پرس‌وجو با برش زودترِ رایگان می‌آید؛ طبقه‌بندی هر ردیف پایین
+    # انجام می‌شود تا پولیِ بین ۱۳۵ و ۲۵۰ ثانیه دست نخورد.
+    query_cutoff = max(cutoff, free_cutoff)
     queued_cutoff = now - datetime.timedelta(
         seconds=QUEUED_STALE_GENERATION_SECONDS
     )
@@ -517,10 +537,10 @@ def fail_stale_generations(older_than_s=STALE_GENERATION_SECONDS):
                 and_(
                     AppGeneration.status == "processing",
                     or_(
-                        AppGeneration.started_at < cutoff,
+                        AppGeneration.started_at < query_cutoff,
                         and_(
                             AppGeneration.started_at.is_(None),
-                            AppGeneration.created_at < cutoff,
+                            AppGeneration.created_at < query_cutoff,
                         ),
                     ),
                 ),
@@ -536,10 +556,27 @@ def fail_stale_generations(older_than_s=STALE_GENERATION_SECONDS):
         try:
             user = AppUser.query.get(gen.user_id)
             was_queued = gen.status == "queued"
+            is_free = False
+            if not was_queued:
+                started = gen.started_at or gen.created_at
+                if started >= cutoff:
+                    # هنوز به سقف پولی نرسیده؛ فقط رایگانِ تصویریِ
+                    # بدون سطر spend با سقف ۱۳۵ تمام می‌شود.
+                    spent = AppCoinLedger.query.filter_by(
+                        user_id=gen.user_id,
+                        ref_type="generation",
+                        ref_id=gen.id,
+                        reason="spend",
+                    ).first()
+                    is_free = gen.kind == "image" and spent is None
+                    if not is_free:
+                        continue
             gen.status = "failed"
             gen.error_message = (
                 QUEUED_STALE_GENERATION_ERROR
                 if was_queued
+                else FREE_STALE_GENERATION_ERROR
+                if is_free
                 else STALE_GENERATION_ERROR
             )
             if gen.charged and user is not None:

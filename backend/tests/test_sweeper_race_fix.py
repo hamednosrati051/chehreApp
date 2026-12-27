@@ -39,6 +39,7 @@ from app.models import (  # noqa: E402
 )
 from app.services import coins as coins_svc  # noqa: E402
 from app.services.cleanup import (  # noqa: E402
+    FREE_STALE_GENERATION_SECONDS,
     STALE_GENERATION_SECONDS,
     fail_stale_generations,
 )
@@ -141,18 +142,32 @@ def main():
             db.session.commit()
             return gen
 
-        # --- ۱) آستانه‌ی جدید ۲۵۰ ثانیه است ---
+        # --- ۱) آستانه‌ی پولی ۲۵۰ و رایگان ۱۳۵ ثانیه است ---
         check("threshold is 250", STALE_GENERATION_SECONDS == 250)
+        check("free threshold is 135",
+              FREE_STALE_GENERATION_SECONDS == 135)
 
-        # --- ۲) نسل ۲۰۰ ثانیه‌ای دیگر کهنه نیست؛ ۳۰۰ ثانیه‌ای هست ---
+        # --- ۲) نسل پولی ۲۰۰ ثانیه‌ای کهنه نیست؛ ۳۰۰ ثانیه‌ای هست ---
+        # (سطر spend یعنی پولی؛ بدون آن رایگان حساب می‌شود و سقفش
+        # ۱۳۵ است — دستور حامد ۲۰۲۶-۱۲-۲۷)
         u0 = make_user(balance=50)
         g0 = make_gen(u0, age_s=200)
+        db.session.add(AppCoinLedger(
+            user_id=u0.id, delta=-10, reason="spend",
+            ref_type="generation", ref_id=g0.id,
+        ))
+        db.session.commit()
         fail_stale_generations()
         check(
             "200s gen not swept",
             _fresh_gen(g0.id).status == "processing",
         )
         g0b = make_gen(u0, age_s=300)
+        db.session.add(AppCoinLedger(
+            user_id=u0.id, delta=-10, reason="spend",
+            ref_type="generation", ref_id=g0b.id,
+        ))
+        db.session.commit()
         fail_stale_generations()
         check(
             "300s gen swept",

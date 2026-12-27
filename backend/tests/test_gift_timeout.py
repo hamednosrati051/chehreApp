@@ -1,4 +1,4 @@
-"""ChehreSaz: مهلت ۹۰ ثانیه‌ای تلاش اول مدل هدیه.
+"""ChehreSaz: مهلت‌های تولید رایگان (اول ۶۰، سقف کل ۱۲۰) و پولی (۱۵۰/۲۵۰).
 
 اجرا (از ریشه‌ی ریپو):
     /tmp/chehre-test-venv/bin/python backend/tests/test_gift_timeout.py
@@ -10,11 +10,13 @@ pytest، با SQLite در حافظه (TestConfig) و assertهای شمارش‌�
 static/uploads واقعی دست نمی‌زنیم.
 
 پوشش:
-- (a) نسل هدیه: تلاش اول timeout=90 می‌گیرد؛ fallbackها بدون
-  timeout (None) صدا زده می‌شوند.
-- (b) نسل پولی: تلاش اول و fallback پولی بدون timeout.
+- (a) نسل رایگان: تلاش اول timeout=60 می‌گیرد؛ fallback داخل
+  بودجه‌ی کل ۱۲۰ مهلت می‌گیرد.
+- (b) نسل پولی: تلاش اول timeout=150 و fallback پولی بدون timeout.
 - (c) image svc: timeout به requests.post می‌رسد (edit و
   generate) و بدون timeout همان پیش‌فرض ۳۰۰ می‌ماند.
+- (d) سویپر: رایگانِ processing بعد از ۱۳۵ ثانیه failed می‌شود،
+  پولیِ هم‌سن دست نمی‌خورد و پولی بعد از ۲۵۰ failed می‌شود.
 """
 
 import os
@@ -38,7 +40,11 @@ from app.services import coins as coins_svc  # noqa: E402
 from app.services import image as image_mod  # noqa: E402
 
 import app.worker as worker_mod  # noqa: E402
-from app.worker import GIFT_FIRST_MODEL_TIMEOUT  # noqa: E402
+from app.worker import (  # noqa: E402
+    GIFT_CHAIN_BUDGET,
+    GIFT_FIRST_MODEL_TIMEOUT,
+    PAID_FIRST_MODEL_TIMEOUT,
+)
 
 PASSED = 0
 FAILED = 0
@@ -145,7 +151,7 @@ def _run_worker(test_app, gen_id, script):
     tmp.write(b"fake-input")
     tmp.close()
 
-    def _fake_edit(model, path, prompt, timeout=None):
+    def _fake_edit(model, path, prompt, timeout=None, free_generation=False):
         calls.append((model.id, timeout))
         action = script.pop(0)
         if isinstance(action, Exception):
@@ -195,25 +201,30 @@ def _svc_timeout_checks(model, tmp_path):
 
     image_mod.requests.post = _fake_post
     try:
-        image_mod.edit_image(model, tmp_path, "p", timeout=90)
+        image_mod.edit_image(model, tmp_path, "p", timeout=60)
         image_mod.edit_image(model, tmp_path, "p")
-        image_mod.generate_image(model, "p", timeout=90)
+        image_mod.generate_image(model, "p", timeout=60)
         image_mod.generate_image(model, "p")
     finally:
         image_mod.requests.post = orig_post
-    check("svc: edit timeout=90 reaches requests", seen[0] == 90,
+    check("svc: edit timeout=60 reaches requests", seen[0] == 60,
           f"got {seen}")
     check("svc: edit default timeout stays 300", seen[1] == 300,
           f"got {seen}")
-    check("svc: generate timeout=90 reaches requests", seen[2] == 90,
+    check("svc: generate timeout=60 reaches requests", seen[2] == 60,
           f"got {seen}")
     check("svc: generate default timeout stays 300", seen[3] == 300,
           f"got {seen}")
 
 
 def main():
-    check("constant: GIFT_FIRST_MODEL_TIMEOUT == 90",
-          GIFT_FIRST_MODEL_TIMEOUT == 90, f"got {GIFT_FIRST_MODEL_TIMEOUT}")
+    check("constant: GIFT_FIRST_MODEL_TIMEOUT == 60",
+          GIFT_FIRST_MODEL_TIMEOUT == 60, f"got {GIFT_FIRST_MODEL_TIMEOUT}")
+    check("constant: GIFT_CHAIN_BUDGET == 120",
+          GIFT_CHAIN_BUDGET == 120, f"got {GIFT_CHAIN_BUDGET}")
+    check("constant: PAID_FIRST_MODEL_TIMEOUT == 150",
+          PAID_FIRST_MODEL_TIMEOUT == 150,
+          f"got {PAID_FIRST_MODEL_TIMEOUT}")
     app = create_app(TestConfig)
     with app.app_context():
         from sqlalchemy import BigInteger, Integer
@@ -243,37 +254,74 @@ def main():
         _set_setting("main_image_model_id", str(paid1.id))
         _set_setting("main_image_model_id_2", str(paid2.id))
 
-        # --- (a) نسل هدیه: اول ۹۰، fallback بدون مهلت ---
+        # --- (a) نسل رایگان: اول ۶۰، fallback داخل بودجه‌ی ۱۲۰ ---
         gift_user = _make_user("09120000001", free_image_credits=1)
         gen_a = _make_gen(gift_user, world, g1)
         calls = _run_worker(
             app, gen_a.id, [RuntimeError("g1 hung/timeout"), True]
         )
-        check("gift: first attempt timeout=90",
-              calls[0] == (g1.id, 90), f"got {calls}")
-        check("gift: fallback attempt timeout=None",
-              calls[1] == (g2.id, None), f"got {calls}")
+        check("gift: first attempt timeout=60",
+              calls[0] == (g1.id, 60), f"got {calls}")
+        check("gift: fallback timeout within 120 budget",
+              calls[1][0] == g2.id and 0 < calls[1][1] <= 60,
+              f"got {calls}")
         db.session.expire_all()
         check("gift: status done via fallback",
               AppGeneration.query.get(gen_a.id).status == "done")
 
-        # --- (b) نسل پولی: هیچ مهلتی ---
+        # --- (b) نسل پولی: اول ۱۵۰، fallback بدون مهلت ---
         paid_user = _make_user("09120000002", balance=100)
         gen_b = _make_gen(paid_user, world, paid1)
         calls = _run_worker(
             app, gen_b.id, [RuntimeError("paid1 down"), True]
         )
-        check("paid: first attempt timeout=None",
-              calls[0] == (paid1.id, None), f"got {calls}")
+        check("paid: first attempt timeout=150",
+              calls[0] == (paid1.id, 150), f"got {calls}")
         check("paid: fallback attempt timeout=None",
               calls[1] == (paid2.id, None), f"got {calls}")
         db.session.expire_all()
         check("paid: status done via fallback",
               AppGeneration.query.get(gen_b.id).status == "done")
 
+        # --- (d) سویپر: رایگان ۱۳۵، پولی ۲۵۰ ---
+        import datetime as _dt
+
+        from app.services.cleanup import fail_stale_generations
+
+        def _stale_gen(user, model, age_s):
+            g = _make_gen(user, world, model)
+            g.status = "processing"
+            g.started_at = _dt.datetime.utcnow() - _dt.timedelta(
+                seconds=age_s
+            )
+            db.session.commit()
+            return g
+
+        free_old = _stale_gen(
+            _make_user("09120000003", free_image_credits=1), g1, 140
+        )
+        paid_mid = _stale_gen(
+            _make_user("09120000004", balance=100), paid1, 140
+        )
+        paid_old = _stale_gen(
+            _make_user("09120000005", balance=100), paid1, 260
+        )
+        fail_stale_generations()
+        db.session.expire_all()
+        _fo = AppGeneration.query.get(free_old.id)
+        check("sweeper: free 140s failed",
+              _fo.status == "failed",
+              f"got {_fo.status} err={_fo.error_message}")
+        check("sweeper: paid 140s untouched",
+              AppGeneration.query.get(paid_mid.id).status == "processing")
+        check("sweeper: paid 260s failed",
+              AppGeneration.query.get(paid_old.id).status == "failed")
+
         # --- (c) image svc ---
+        from PIL import Image as _Image
+
         tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".jpg")
-        tmp.write(b"fake-input")
+        _Image.new("RGB", (64, 64), (200, 180, 160)).save(tmp.name)
         tmp.close()
         try:
             _svc_timeout_checks(g1, tmp.name)
