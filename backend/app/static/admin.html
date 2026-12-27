@@ -1210,6 +1210,7 @@ function renderPromoItems(){
         <span style="display:flex;gap:6px;align-items:center;"><input type="file" id="promo-file-${idx}" accept="image/png,image/jpeg,image/webp">
         <button type="button" onclick="uploadPromoImage(${idx}, 'image_url')">آپلود عکس بنر</button>
         ${it.image_url ? `<img src="${esc(it.image_url)}" alt="" style="width:64px;height:64px;border-radius:10px;object-fit:cover;">` : ''}</span>
+        <p class="muted" style="margin:0;">سایز مناسب بنر: افقی ۱۲۰۰ در ۶۰۰ پیکسل، نسبت ۲ به ۱. متن و عناصر مهم نزدیک لبه‌ها نباشند و حدود ۵ درصد از هر طرف حاشیه‌ی امن بماند.</p>
         ${promoField(idx, 'button_title', 'عنوان دکمه‌ی بنر')}
         ${promoField(idx, 'link_url', 'لینک بنر/دکمه', true)}
       ` : `
