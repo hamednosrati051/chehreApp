@@ -34,6 +34,11 @@ class AppUser(db.Model):
     # هش را چرخشی عوض می‌کند و توکن قبلی بی‌اعتبار می‌شود.
     refresh_token_hash = db.Column(db.String(128), nullable=True)
     refresh_token_expires_at = db.Column(db.DateTime, nullable=True)
+    # نسخه و منبع آخرین ورود (افزایشی، nullable): موقع ورود از
+    # app_version_code و store/platform پر می‌شود؛ اپ قدیمی که
+    # نمی‌فرستد NULL می‌ماند (نامشخص) و خراب نمی‌شود.
+    last_app_version_code = db.Column(db.Integer, nullable=True)
+    last_platform = db.Column(db.String(16), nullable=True)
 
 
 class AppVerifyAttempt(db.Model):

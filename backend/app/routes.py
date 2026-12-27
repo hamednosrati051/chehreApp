@@ -317,6 +317,25 @@ def _valid_store(body):
     return store if store in ("bazaar", "myket") else None
 
 
+def _record_login_client(user, body):
+    """نسخه و منبع آخرین ورود را ثبت می‌کند (فقط نمایش در ادمین).
+
+    وب platform='web' می‌فرستد؛ اپ بازار/مایکت store را. مقدار
+    نامعتبر یا نبودن فیلد (اپ قدیمی) چیزی را عوض نمی‌کند تا
+    نسخه‌های قبلی دقیقاً مثل قبل وارد شوند.
+    """
+    version = _client_version_code(body)
+    if version is not None and 1 <= version <= 10000:
+        user.last_app_version_code = version
+    platform = str((body or {}).get("platform") or "").strip().lower()
+    if platform == "web":
+        user.last_platform = "web"
+    else:
+        store = _valid_store(body)
+        if store:
+            user.last_platform = store
+
+
 def _default_image_model():
     """اولین مدل ویرایش تصویر فعال (رفتار فعلی، قبل از نقش‌های مدل)."""
     return (
@@ -599,6 +618,7 @@ def otp_verify():
         store = _valid_store(body)
         if store:
             user.store = store
+    _record_login_client(user, body)
     user.last_login_at = datetime.datetime.utcnow()
     return _login_response(user, is_new, body)
 
@@ -640,6 +660,7 @@ def bazaar_login():
         store = _valid_store(body)
         if store:
             user.store = store
+    _record_login_client(user, body)
     user.last_login_at = datetime.datetime.utcnow()
     return _login_response(user, is_new, body)
 
@@ -5456,6 +5477,8 @@ def _user_admin(u):
         "free_voice_credits": u.free_voice_credits,
         "balance": coins_svc.get_balance(u),
         "last_login_at": u.last_login_at.isoformat() if u.last_login_at else None,
+        "last_app_version_code": getattr(u, "last_app_version_code", None),
+        "last_platform": getattr(u, "last_platform", None),
         "created_at": u.created_at.isoformat() if u.created_at else None,
     }
 
