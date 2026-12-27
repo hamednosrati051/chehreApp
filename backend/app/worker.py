@@ -77,12 +77,13 @@ def _to_jpeg(data):
         return data, None
 
 
-# مهلت مدل اول هدیه (تصمیم مالک ۲۰۲۶-۱۲-۱۳): اگر مدل اول زنجیره‌ی
-# هدیه هنگ کند، تایم‌اوت پیش‌فرض ۳۰۰ ثانیه‌ای از سقف ۲۵۰ ثانیه‌ای
-# سویپر دیرتر است و نتیجه‌ی fallback دور ریخته می‌شود. با مهلت ۹۰
-# ثانیه‌ای زود خطا می‌دهد و زنجیره‌ی رایگان قبل از سویپر می‌رسد.
-# فقط تلاش اول نسل هدیه؛ fallbackها و مسیر پولی دست‌نخورده‌اند.
-GIFT_FIRST_MODEL_TIMEOUT = 90
+# مهلت مدل اول هدیه: از ۲۰۲۶-۱۲-۲۷ مثل پولی ۱۵۰ ثانیه است (مدل ۳۰
+# اول زنجیره‌ی رایگان با ۹۰ ثانیه timeout می‌شد). فالبک‌های رایگان
+# مهلت کوتاهِ بودجه‌ای دارند: کل زنجیره زیر سقف ۲۵۰ ثانیه‌ای سویپر
+# تمام می‌شود و اسلات ورکر با تایم‌اوت ۳۰۰ ثانیه‌ای گیر نمی‌کند.
+GIFT_FIRST_MODEL_TIMEOUT = 150
+GIFT_FALLBACK_MAX_TIMEOUT = 60
+GIFT_CHAIN_BUDGET = 235
 PAID_FIRST_MODEL_TIMEOUT = 150
 
 
@@ -322,10 +323,12 @@ def process_image_job(generation_id):
                     local = _download_to_temp(gen.input_url)
 
                     def run(m, timeout=None):
-                        if timeout is None:
-                            return image_svc.edit_image(m, local, prompt)
                         return image_svc.edit_image(
-                            m, local, prompt, timeout=timeout
+                            m,
+                            local,
+                            prompt,
+                            timeout=timeout,
+                            free_generation=bool(gift_chain),
                         )
 
                 else:
@@ -338,9 +341,10 @@ def process_image_job(generation_id):
                             m, prompt, timeout=timeout
                         )
 
+                gift_started = time.monotonic()
                 try:
-                    # تلاش اول نسل هدیه مهلت ۹۰ ثانیه‌ای دارد تا اگر مدل
-                    # اول هنگ کرد، fallback رایگان قبل از سویپر برسد.
+                    # تلاش اول نسل هدیه مهلت ۱۵۰ ثانیه‌ای دارد؛ فالبک‌ها
+                    # بودجه‌ی باقی‌مانده تا سقف زنجیره را قسمت می‌کنند.
                     out = (
                         run(model, GIFT_FIRST_MODEL_TIMEOUT)
                         if gift_chain
@@ -363,13 +367,31 @@ def process_image_job(generation_id):
                         raise
                     out = None
                     last_exc = None
-                    for cand in candidates:
+                    for idx, cand in enumerate(candidates):
                         gen.model_id = cand.id
                         try:
-                            out = run(cand)
+                            if gift_chain:
+                                remaining = GIFT_CHAIN_BUDGET - (
+                                    time.monotonic() - gift_started
+                                )
+                                left = len(candidates) - idx
+                                cand_timeout = max(
+                                    5,
+                                    min(
+                                        GIFT_FALLBACK_MAX_TIMEOUT,
+                                        int(remaining // left),
+                                    ),
+                                )
+                                out = run(cand, cand_timeout)
+                            else:
+                                out = run(cand)
                             break
                         except Exception as e:  # noqa: BLE001
                             last_exc = e
+                            print(
+                                f"gen {gen.id} model {cand.id} failed: {e}",
+                                flush=True,
+                            )
                     if out is None:
                         raise last_exc
             finally:

@@ -152,7 +152,12 @@ def _generate_via_chat(model_row, prompt, timeout=None):
     return _parse_chat_image_result(payload, "chat image-generate")
 
 
-def _edit_via_cloudflare(model_row, image_path, prompt, timeout=None):
+_EUROPE_PROXY_URL = "https://proxy.inourai.ir/proxy.php"
+
+
+def _edit_via_cloudflare(
+    model_row, image_path, prompt, timeout=None, via_europe_proxy=False
+):
     """ویرایش با Cloudflare Workers AI (FLUX.2 Klein 4B).
 
     ورودی باید کوچک‌تر از 512×512 باشد، پس سلفی اول کوچک می‌شود؛
@@ -174,9 +179,22 @@ def _edit_via_cloudflare(model_row, image_path, prompt, timeout=None):
         buf = io.BytesIO()
         im.save(buf, "JPEG", quality=90)
         data = buf.getvalue()
+    url = f"{base_url}/{model_name}"
+    headers = {"Authorization": f"Bearer {api_key}"}
+    if via_europe_proxy:
+        # فقط تولید رایگان Cloudflare از هاست اروپا می‌رود (مسیر مستقیم
+        # ایران به مدل تصویری Cloudflare از ۲۰۲۶-۱۲-۲۷ قطع می‌شود).
+        # پروکسی فقط همین endpoint را عبور می‌دهد؛ توکن در هدر می‌ماند.
+        import re
+
+        match = re.search(r"/accounts/([a-f0-9]{32})/", base_url, re.I)
+        if not match:
+            raise RuntimeError("cloudflare account id not found in base_url")
+        url = f"{_EUROPE_PROXY_URL}?cf=1&account={match.group(1).lower()}"
+        headers["X-Proxy-Authorization"] = f"Bearer {api_key}"
     resp = requests.post(
-        f"{base_url}/{model_name}",
-        headers={"Authorization": f"Bearer {api_key}"},
+        url,
+        headers=headers,
         files={"input_image_0": ("input.jpg", data, "image/jpeg")},
         data={"prompt": "Use image 0 as the person. " + prompt},
         timeout=timeout or 300,
@@ -527,7 +545,7 @@ def _cheapestimagen(model_row, prompt, image_path=None, timeout=None):
                 pass
 
 
-def edit_image(model_row, image_path, prompt, timeout=None):
+def edit_image(model_row, image_path, prompt, timeout=None, free_generation=False):
     """سلفی + پرامپت مخفی دنیا → تصویر سبک‌دار.
 
     مدل‌های Gemini (provider_type=chat_image_edit_gemini) از مسیر چت
@@ -541,7 +559,15 @@ def edit_image(model_row, image_path, prompt, timeout=None):
     if (model_row.provider_type or "") == "bananaai":
         return _banana(model_row, prompt, image_path=image_path, timeout=timeout)
     if (model_row.provider_type or "") == "cloudflare_workers_ai":
-        return _edit_via_cloudflare(model_row, image_path, prompt, timeout=timeout)
+        # دو شرط مسیر اروپا: تولید رایگان باشد و مدل Cloudflare باشد.
+        # پولی و مدل‌های دیگر (۳۰ و ۲۱) هیچ‌وقت از این مسیر نمی‌روند.
+        return _edit_via_cloudflare(
+            model_row,
+            image_path,
+            prompt,
+            timeout=timeout,
+            via_europe_proxy=bool(free_generation),
+        )
     if (model_row.provider_type or "") == "chat_image_edit_gemini":
         return _edit_via_chat(model_row, image_path, prompt, timeout=timeout)
     _, _, model_name = _model_creds(model_row)
