@@ -112,8 +112,80 @@ function toast(msg, ms = 3400) {
   const t = $("#toast"); t.textContent = msg; t.classList.remove("hidden");
   clearTimeout(t._h); t._h = setTimeout(() => t.classList.add("hidden"), ms);
 }
-function openModal(html) { $("#modal-box").innerHTML = html; $("#modal").classList.remove("hidden"); }
-function closeModal() { $("#modal").classList.add("hidden"); $("#modal-box").innerHTML = ""; }
+function openModal(html, back) {
+  if (back !== undefined) modalBack = back;
+  $("#modal-box").innerHTML = html; $("#modal").classList.remove("hidden");
+  syncBackButton();
+}
+function closeModal() {
+  modalBack = null;
+  $("#modal").classList.add("hidden"); $("#modal-box").innerHTML = "";
+  syncBackButton();
+}
+
+/* دکمه بازگشت ایتا (BackButton): در صفحه‌های داخلی نشان داده می‌شود
+   و به صفحه قبل برمی‌گردد؛ در خانه مخفی است. پشته‌ی ناوبری فقط
+   صفحه‌ها را نگه می‌دارد و مودال لایه‌ی روی همان صفحه است. */
+let navStack = [];
+let currentScreen = { type: "tab", tab: "home" };
+let modalBack = null;
+let eitaaBackReady = false;
+const screenKey = scr => JSON.stringify(scr);
+function navigateTo(desc) {
+  if (screenKey(desc) === screenKey(currentScreen)) return;
+  if (navStack.length &&
+      screenKey(navStack[navStack.length - 1]) === screenKey(desc)) {
+    navStack.pop();
+  } else {
+    navStack.push(currentScreen);
+    if (navStack.length > 30) navStack.shift();
+  }
+  currentScreen = desc;
+}
+function restoreScreen(desc) {
+  currentScreen = desc;
+  if (desc.type === "world") { openWorld(desc.id, false); return; }
+  if (desc.type === "category") {
+    state.tab = "home"; state.categoryId = desc.id;
+    document.querySelectorAll("#bottomnav button").forEach(b =>
+      b.classList.toggle("on", b.dataset.tab === "home"));
+    renderHome(); window.scrollTo(0, 0); syncBackButton();
+    return;
+  }
+  if (desc.tab === "home") state.categoryId = null;
+  go(desc.tab, false);
+}
+function navBack() {
+  if (!$("#modal").classList.contains("hidden")) {
+    if (modalBack === "tickets") { openTickets(); return; }
+    if (modalBack === "login") { openLogin(); return; }
+    closeModal();
+    return;
+  }
+  const prev = navStack.pop();
+  if (prev) { restoreScreen(prev); return; }
+  if (currentScreen.type !== "tab" || currentScreen.tab !== "home" ||
+      state.categoryId !== null) {
+    state.categoryId = null;
+    go("home", false);
+  }
+}
+function syncBackButton() {
+  if (!IS_EITAA) return;
+  loadEitaaScript().then(() => {
+    const wa = window.Eitaa && window.Eitaa.WebApp;
+    const bb = wa && wa.BackButton;
+    if (!bb) return;
+    if (!eitaaBackReady) {
+      eitaaBackReady = true;
+      try { bb.onClick(navBack); } catch (e) { /* بی‌اثر */ }
+    }
+    const modalOpen = !$("#modal").classList.contains("hidden");
+    const internal = modalOpen || currentScreen.type !== "tab" ||
+      currentScreen.tab !== "home" || state.categoryId !== null;
+    try { if (internal) bb.show(); else bb.hide(); } catch (e) { /* بی‌اثر */ }
+  });
+}
 $("#modal").addEventListener("click", e => { if (e.target.id === "modal") closeModal(); });
 
 /* نشان سکه بالای صفحه (سمت چپ) + پاکت کوچکِ گرفته‌نشده کنارش.
@@ -282,7 +354,7 @@ function openAllCategories() {
       ${state.categories.map(c => categoryCircle(c.name, c.icon_url,
         CATEGORY_ICONS[c.name] || "🗂️", state.categoryId === c.id, `pickCategory(${c.id})`)).join("")}
     </div>
-    <button class="cta ghost" onclick="closeModal()">بستن</button>`);
+    <button class="cta ghost" onclick="closeModal()">بستن</button>`, null);
 }
 function pickCategory(id) { closeModal(); setCategory(id); }
 
@@ -334,7 +406,13 @@ function renderHome() {
     ${iosGuide()}`;
   bindPromoCarousel();
 }
-function setCategory(id) { state.categoryId = id; renderHome(); window.scrollTo(0, 0); }
+function setCategory(id, record = true) {
+  const desc = id === null ? { type: "tab", tab: "home" }
+    : { type: "category", id };
+  if (record) navigateTo(desc); else currentScreen = desc;
+  state.tab = "home"; state.categoryId = id;
+  renderHome(); window.scrollTo(0, 0); syncBackButton();
+}
 
 function renderSearch() {
   const q = state.searchQ.trim();
@@ -478,9 +556,11 @@ function showGiftModal(next, giftOn) {
   };
   return true;
 }
+let eitaaScriptPromise = null;
 function loadEitaaScript() {
   if (window.Eitaa && window.Eitaa.WebApp) return Promise.resolve(true);
-  return new Promise(resolve => {
+  if (eitaaScriptPromise) return eitaaScriptPromise;
+  eitaaScriptPromise = new Promise(resolve => {
     const s = document.createElement("script");
     const timer = setTimeout(() => resolve(false), 6000);
     s.src = "https://developer.eitaa.com/eitaa-web-app.js";
@@ -488,6 +568,7 @@ function loadEitaaScript() {
     s.onerror = () => { clearTimeout(timer); resolve(false); };
     document.head.appendChild(s);
   });
+  return eitaaScriptPromise;
 }
 async function eitaaLogin() {
   await loadEitaaScript();
@@ -519,7 +600,7 @@ function openLogin(next) {
     <div class="field"><label>شماره موبایل</label>
       <input id="login-mobile" dir="ltr" inputmode="tel" placeholder="09123456789" maxlength="11" autocomplete="tel"></div>
     <button class="cta" id="login-send">ارسال کد ورود</button>
-    <button class="cta ghost" onclick="closeModal()">بستن</button>`);
+    <button class="cta ghost" onclick="closeModal()">بستن</button>`, null);
   $("#login-send").onclick = async () => {
     const mobile = faDigits($("#login-mobile").value).replace(/\D/g, "");
     if (!/^09\d{9}$/.test(mobile)) return toast("شماره موبایل درست نیست.");
@@ -534,7 +615,7 @@ function openLogin(next) {
         <div class="field"><label>کد ورود</label>
           <input id="login-code" dir="ltr" inputmode="numeric" placeholder="123456" maxlength="6" autocomplete="one-time-code"></div>
         <button class="cta" id="login-verify">ورود</button>
-        <button class="cta ghost" onclick="openLogin()">تغییر شماره</button>`);
+        <button class="cta ghost" onclick="openLogin()">تغییر شماره</button>`, "login");
       $("#login-verify").onclick = async () => {
         const code = faDigits($("#login-code").value).replace(/\D/g, "");
         if (!code) return toast("کد را وارد کن.");
@@ -574,12 +655,14 @@ function openLogin(next) {
 function logout() {
   clearSession();
   state.balance = null; state.me = null; state.welcomePacket = null;
-  toast("خارج شدی."); go("home");
+  toast("خارج شدی."); state.categoryId = null; go("home", false); navStack = [];
 }
 
-function openWorld(id) {
+function openWorld(id, record = true) {
   const w = state.worlds.find(x => x.id === id);
   if (!w) return;
+  if (record) navigateTo({ type: "world", id });
+  else currentScreen = { type: "world", id };
   state.tab = "world";
   document.querySelectorAll("#bottomnav button").forEach(b => b.classList.toggle("on", b.dataset.tab === "home"));
   const bal = state.balance ? fa(state.balance.coins) + " سکه" : "—";
@@ -587,7 +670,7 @@ function openWorld(id) {
   const freeNote = hasGift
     ? `<div class="giftquality">رایگان با کیفیت استاندارد — با سکه کیفیت عالی</div>` : "";
   view.innerHTML = `
-    <div class="back"><button class="arr" onclick="go('home')">→</button><b>${esc(w.name)}</b></div>
+    <div class="back"><button class="arr" onclick="navBack()">→</button><b>${esc(w.name)}</b></div>
     <div class="poster"><img src="${esc(imgUrl(w.sample_image_url))}" alt="${esc(w.name)}"><span class="badge">${fa(w.coin_price)} سکه</span></div>
     <button class="selfie" onclick="pickPhoto()">
       <div class="avatar" id="selfie-avatar">${pendingPreview ? `<img src="${pendingPreview}" alt="">` :
@@ -600,6 +683,7 @@ function openWorld(id) {
     ${freeNote}
     <div class="note">عکس ساخته‌شده در «تصاویر من» ذخیره می‌شود</div>`;
   window.scrollTo(0, 0);
+  syncBackButton();
 }
 function pickPhoto(target) { pickTarget = target || "world"; $("#file-input").click(); }
 $("#file-input").addEventListener("change", e => {
@@ -1029,7 +1113,7 @@ async function openHistory() {
 const ticketStatusFa = st => st === "closed" ? "بسته" : "باز";
 async function openTickets() {
   if (!requireLogin(() => go("profile"))) return;
-  openModal(`<h3>پشتیبانی و تیکت‌ها</h3><div class="loading"><div class="spin"></div>در حال آوردن…</div>`);
+  openModal(`<h3>پشتیبانی و تیکت‌ها</h3><div class="loading"><div class="spin"></div>در حال آوردن…</div>`, null);
   try {
     const items = await api("/tickets");
     openModal(`<h3>پشتیبانی و تیکت‌ها</h3>
@@ -1038,11 +1122,11 @@ async function openTickets() {
         <small>وضعیت: ${ticketStatusFa(t.status)}</small></span><span>‹</span></button>`).join("")}</div>`
       : `<p>هنوز تیکتی نداری؛ اگر سؤالی داری تیکت تازه بزن.</p>`}
       <button class="cta" onclick="openNewTicket()">تیکت تازه</button>
-      <button class="cta ghost" onclick="closeModal()">بستن</button>`);
+      <button class="cta ghost" onclick="closeModal()">بستن</button>`, null);
   } catch (e) {
     if (e.status === 401) { clearSession(); closeModal(); openLogin(() => go("profile")); return; }
     openModal(`<h3>پشتیبانی و تیکت‌ها</h3><p>آوردن تیکت‌ها ناموفق بود.</p>
-      <button class="cta ghost" onclick="closeModal()">بستن</button>`);
+      <button class="cta ghost" onclick="closeModal()">بستن</button>`, null);
   }
 }
 function openNewTicket() {
@@ -1050,7 +1134,7 @@ function openNewTicket() {
     <div class="field"><label>موضوع</label><input id="ticket-subject" maxlength="255" placeholder="موضوع پیامت"></div>
     <div class="field"><label>پیام</label><textarea id="ticket-message" maxlength="4000" rows="5" placeholder="پیامت را بنویس…"></textarea></div>
     <button class="cta" id="ticket-send" onclick="sendNewTicket()">ارسال تیکت</button>
-    <button class="cta ghost" onclick="openTickets()">بازگشت</button>`);
+    <button class="cta ghost" onclick="openTickets()">بازگشت</button>`, "tickets");
 }
 async function sendNewTicket() {
   const subject = $("#ticket-subject").value.trim();
@@ -1067,7 +1151,7 @@ async function sendNewTicket() {
   }
 }
 async function openTicket(id) {
-  openModal(`<h3>تیکت</h3><div class="loading"><div class="spin"></div>در حال آوردن…</div>`);
+  openModal(`<h3>تیکت</h3><div class="loading"><div class="spin"></div>در حال آوردن…</div>`, "tickets");
   try {
     const t = await api("/tickets/" + id);
     const msgs = (t.messages || []).map(m => `
@@ -1079,10 +1163,10 @@ async function openTicket(id) {
       ${t.status === "closed" ? `<p>این تیکت بسته شده است؛ برای ادامه تیکت تازه بزن.</p>`
       : `<div class="field"><label>پاسخ تو</label><textarea id="ticket-reply" maxlength="4000" rows="4" placeholder="پاسخت را بنویس…"></textarea></div>
          <button class="cta" id="ticket-reply-send" onclick="sendTicketReply(${t.id})">ارسال پاسخ</button>`}
-      <button class="cta ghost" onclick="openTickets()">بازگشت به تیکت‌ها</button>`);
+      <button class="cta ghost" onclick="openTickets()">بازگشت به تیکت‌ها</button>`, "tickets");
   } catch (e) {
     openModal(`<h3>تیکت</h3><p>آوردن تیکت ناموفق بود.</p>
-      <button class="cta ghost" onclick="openTickets()">بازگشت</button>`);
+      <button class="cta ghost" onclick="openTickets()">بازگشت</button>`, "tickets");
   }
 }
 async function sendTicketReply(id) {
@@ -1099,7 +1183,9 @@ async function sendTicketReply(id) {
   }
 }
 
-function go(tab) {
+function go(tab, record = true) {
+  if (record) navigateTo({ type: "tab", tab });
+  else currentScreen = { type: "tab", tab };
   state.tab = tab;
   document.querySelectorAll("#bottomnav button").forEach(b => b.classList.toggle("on", b.dataset.tab === tab));
   if (tab === "home") renderHome();
@@ -1109,6 +1195,7 @@ function go(tab) {
   else if (tab === "mine") renderMine();
   else if (tab === "profile") renderProfile();
   window.scrollTo(0, 0);
+  syncBackButton();
 }
 document.querySelectorAll("#bottomnav button").forEach(b =>
   b.addEventListener("click", () => go(b.dataset.tab)));

@@ -1,19 +1,16 @@
 """اعتبارسنجی Init Data برنامک ایتا (سمت سرور، تابع خالص بدون Flask).
 
-UNVERIFIED — طرح امضا تایید نشده است: مستندات رسمی توسعه‌دهندگان
-ایتا (developer.eitaa.com) یک SPA جاوااسکریپتی است و با خواندن متن
-قابل خواندن نبود؛ طرح دقیق امضای Init Data از منبع رسمی تایید
-نشده است. سند اسکوپ (chehre-barnamak/SCOPE.md) فقط این‌ها را تایید
-می‌کند: ورود بر اساس Init Data، اعتبارسنجی الزامی سمت سرور و
-تازگی auth_date برای جلوگیری از بازپخش.
-
-پیاده‌سازی فعلی الگوی تلگرام (Telegram WebApp) است و تا وقتی با
-مستندات رسمی یا تست با توکن واقعی برنامه تایید نشود، UNVERIFIED
-می‌ماند:
-    secret_key = HMAC_SHA256(key="WebAppData", msg=program_token)
-    hash = HMAC_SHA256(secret_key, data_check_string) به‌صورت hex
-    data_check_string = خط‌های «k=v» مرتب‌شده با «\\n» چسبیده،
-                        بدون فیلد hash.
+طبق مستندات رسمی ایتا (احراز هویت با hash):
+https://developer.eitaa.com/docs/Develop/AuthorizationViaHash
+    ۱. hash از جفت‌های «k=v» جدا می‌شود.
+    ۲. بقیه‌ی جفت‌ها الفبایی مرتب و با «\\n» چسبانده می‌شوند
+       (data_check_string).
+    ۳. secret_key = HMAC_SHA256(key="WebAppData", msg=program_token)
+    ۴. hash مورد انتظار = HMAC_SHA256(secret_key, data_check_string)
+       به‌صورت hex و با hash دریافتی مقایسه می‌شود.
+مثال رسمی همان صفحه با این پیاده‌سازی دقیقاً همان hash را می‌دهد
+(تست test_eitaa_barnamak.py). تازگی auth_date هم طبق توصیه‌ی
+همان صفحه برای جلوگیری از بازپخش بررسی می‌شود.
 
 fail-closed: توکن خالی، ورودی خراب، hash نادرست، auth_date کهنه
 یا خیلی جلوتر از ساعت سرور، و نبودن user/id همگی None می‌دهند؛
@@ -65,7 +62,7 @@ def validate_init_data(init_data, token, max_age):
     if "auth_date" not in fields or "user" not in fields:
         return None
 
-    # UNVERIFIED: الگوی تلگرام؛ به توضیح بالای فایل نگاه کنید.
+    # طبق مستندات رسمی ایتا؛ توضیح بالای فایل.
     secret_key = hmac.new(
         b"WebAppData", token.encode("utf-8"), hashlib.sha256
     ).digest()

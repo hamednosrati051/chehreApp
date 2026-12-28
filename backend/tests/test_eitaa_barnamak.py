@@ -9,9 +9,9 @@
 برنامه فقط یک مقدار تستی ساختگی است — هرگز به پوشه‌ی
 static/uploads واقعی دست نمی‌زنیم.
 
-توجه: امضای Init Data در این تست با همان الگوی تلگرام ساخته
-می‌شود که app.services.eitaa پیاده کرده است؛ طرح رسمی ایتا هنوز
-UNVERIFIED است (توضیح در app/services/eitaa.py).
+توجه: امضای Init Data طبق مستندات رسمی ایتا ساخته می‌شود
+(developer.eitaa.com/docs/Develop/AuthorizationViaHash) و مثال
+رسمی همان صفحه هم به‌عنوان بردار تست بررسی می‌شود.
 
 پوشش:
 - validator: معتبر / hash خراب / auth_date کهنه / آینده‌ی دور /
@@ -77,7 +77,7 @@ class TestConfig(Config):
 
 
 def _sign(fields, token=TEST_TOKEN):
-    """Init Data با الگوی تلگرام امضا می‌کند (همان فرض UNVERIFIED)."""
+    """Init Data را طبق مستندات رسمی ایتا امضا می‌کند."""
     data_check_string = "\n".join(
         "{}={}".format(key, fields[key]) for key in sorted(fields)
     )
@@ -124,6 +124,30 @@ def _validator_checks():
           f"got {parsed}")
     check("validator: auth_date returned as int",
           parsed is not None and isinstance(parsed["auth_date"], int))
+
+    # مثال رسمی مستندات ایتا (AuthorizationViaHash): همان ورودی و
+    # توکن نمونه‌ی صفحه باید دقیقاً پذیرفته شود؛ auth_date مثال
+    # قدیمی است، پس سقف تازگی در این چک بزرگ گرفته می‌شود.
+    official = (
+        "auth_date=1709144340"
+        "&device_id=5d41402abc4b2a76b9719d911017c592"
+        "&chat_instance=-3788475317572404878"
+        "&chat_type=private"
+        "&user=%7B%22id%22%3A279058397%2C%22first_name%22%3A%22"
+        "%D9%85%D9%87%D8%AF%DB%8C%22%2C%22last_name%22%3A%22"
+        "%D9%87%D8%A7%D8%B4%D9%85%DB%8C%22%2C%22language_code%22"
+        "%3A%22fa%22%2C%22allows_write_to_pm%22%3Atrue%7D"
+        "&hash=c3bb1efcada7b75eec382110554ab07e57622e982a72cac38ba3e64f51d40bb9"
+    )
+    official_parsed = eitaa_svc.validate_init_data(
+        official,
+        "5768337691:AAGDAe6rjxu1cUgxK4BizYi--Utc3J9v5AU",
+        10 ** 10,
+    )
+    check("validator: official Eitaa docs example accepted",
+          official_parsed is not None
+          and official_parsed["user"]["id"] == 279058397,
+          f"got {official_parsed}")
 
     tampered = _init_data().replace("12345", "99999")
     check("validator: tampered user (bad hash) rejected",
