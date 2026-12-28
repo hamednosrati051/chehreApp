@@ -398,7 +398,7 @@ function renderHome() {
     : state.categoryId === null ? promoSection()
     : promoItems() === null ? nouraPromo() + secondPromo() : "";
   view.innerHTML = `${header()}
-    ${ann ? `<div class="announce">${esc(ann.title)}</div>` : ""}
+    ${ann ? `<div class="announce"><div class="announce-title">${esc(ann.title)}</div>${ann.body ? `<div class="announce-body">${esc(ann.body)}</div>` : ""}</div>` : ""}
     ${categoryRow()}
     ${body}
     ${tailPromo}
