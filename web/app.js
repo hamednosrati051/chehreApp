@@ -17,10 +17,11 @@ const faDigits = s => String(s || "").replace(/[۰-۹]/g, d => "۰۱۲۳۴۵۶۷
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 
 /* برنامک ایتا: همان نسخه وب با ورود خودکار ایتا و نشست جدا. */
-const IS_EITAA = !!window.__EITAA__ || location.pathname.startsWith("/eitaa");
+const IS_EITAA = !!window.__EITAA__ || location.pathname.startsWith("/eitaa") ||
+  /Eitaa/i.test(navigator.userAgent || "");
 const TOKEN_KEY = IS_EITAA ? "chehre_eitaa_token" : "chehre_token";
 const REFRESH_KEY = IS_EITAA ? "chehre_eitaa_refresh_token" : "chehre_refresh_token";
-const PENDING_KEY = IS_EITAA ? "chehre_eitaa_pending_purchase" : PENDING_KEY;
+const PENDING_KEY = IS_EITAA ? "chehre_eitaa_pending_purchase" : "chehre_pending_purchase";
 let token = localStorage.getItem(TOKEN_KEY) || "";
 let refreshToken = localStorage.getItem(REFRESH_KEY) || "";
 let state = {
@@ -477,7 +478,19 @@ function showGiftModal(next, giftOn) {
   };
   return true;
 }
+function loadEitaaScript() {
+  if (window.Eitaa && window.Eitaa.WebApp) return Promise.resolve(true);
+  return new Promise(resolve => {
+    const s = document.createElement("script");
+    const timer = setTimeout(() => resolve(false), 6000);
+    s.src = "https://developer.eitaa.com/eitaa-web-app.js";
+    s.onload = () => { clearTimeout(timer); resolve(!!(window.Eitaa && window.Eitaa.WebApp)); };
+    s.onerror = () => { clearTimeout(timer); resolve(false); };
+    document.head.appendChild(s);
+  });
+}
 async function eitaaLogin() {
+  await loadEitaaScript();
   const wa = window.Eitaa && window.Eitaa.WebApp;
   if (!wa || !wa.initData) return false;
   try {
