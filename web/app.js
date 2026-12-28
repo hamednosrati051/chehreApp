@@ -1107,6 +1107,12 @@ document.addEventListener("visibilitychange", () => {
   if (!document.hidden) recheckPendingPurchase(3);
 });
 window.addEventListener("focus", () => recheckPendingPurchase(3));
+window.addEventListener("pageshow", () => recheckPendingPurchase(3));
+/* برگشت از درگاه ایتا: WebView ممکن است رویداد برگشت ندهد؛ تا وقتی
+   پرداخت معلق هست هر ۵ ثانیه وضعیت و موجودی بررسی می‌شود. */
+setInterval(() => {
+  if (!document.hidden && localStorage.getItem(PENDING_KEY)) recheckPendingPurchase(1);
+}, 5000);
 async function init() {
   view.innerHTML = `<div class="loading" style="padding-top:90px"><div class="spin"></div>در حال آوردن چهره‌ساز…</div>`;
   try {

@@ -2878,9 +2878,19 @@ def _zibal_result_page(title, message, ok, footer, source=None):
     color = "#1a7f37" if ok else "#b42318"
     button = ""
     if source == "eitaa":
+        # برگشت به ایتا (۲۰۲۶-۱۲-۲۸): درگاه طبق مستندات ایتا خارج از
+        # برنامک باز می‌شود و زیبال فقط به همین صفحه برمی‌گردد؛ دکمه
+        # با اینتنت اندروید اپ ایتا را باز می‌کند تا کاربر به برنامک
+        # برگردد و موجودی همان‌جا به‌روز شود.
         button = (
-            '<p style="margin-top:28px;font-size:17px;font-weight:bold">'
-            "به ایتا برگردید؛ سکه‌ها در برنامک چهره‌ساز اضافه شده‌اند.</p>"
+            '<p style="margin-top:28px">'
+            '<a href="intent://#Intent;package=ir.eitaa.messenger;end" '
+            'style="display:inline-block;background:#1a7f37;color:#fff;'
+            'text-decoration:none;font-size:18px;font-weight:bold;'
+            'padding:16px 40px;border-radius:999px">'
+            "برگشت به ایتا</a></p>"
+            '<p style="font-size:14px;color:#666;line-height:2">'
+            "سکه‌ها در برنامک چهره‌ساز اضافه شده‌اند.</p>"
         )
     elif source == "web":
         button = (
