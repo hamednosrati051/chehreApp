@@ -973,6 +973,7 @@ async function renderProfile() {
     <button class="cta" id="pay-btn" onclick="payZibal()">پرداخت</button>
     <div class="rows">
       <button onclick="openHistory()">تاریخچه خرید <span>‹</span></button>
+      <button onclick="openTickets()">پشتیبانی و تیکت‌ها <span>‹</span></button>
       <button class="logout" onclick="logout()">خروج از حساب <span>‹</span></button>
     </div>
     ${promoBanner()}
@@ -1021,6 +1022,80 @@ async function openHistory() {
   } catch (e) {
     openModal(`<h3>تاریخچه خرید</h3><p>آوردن تاریخچه ناموفق بود.</p>
       <button class="cta ghost" onclick="closeModal()">بستن</button>`);
+  }
+}
+
+/* تیکت پشتیبانی در پروفایل — همان API اپ؛ در سایت و برنامک ایتا. */
+const ticketStatusFa = st => st === "closed" ? "بسته" : "باز";
+async function openTickets() {
+  if (!requireLogin(() => go("profile"))) return;
+  openModal(`<h3>پشتیبانی و تیکت‌ها</h3><div class="loading"><div class="spin"></div>در حال آوردن…</div>`);
+  try {
+    const items = await api("/tickets");
+    openModal(`<h3>پشتیبانی و تیکت‌ها</h3>
+      ${items.length ? `<div class="rows" style="margin-top:10px">${items.map(t => `
+        <button onclick="openTicket(${t.id})"><span class="ticketrow"><b>${esc(t.subject)}</b>
+        <small>وضعیت: ${ticketStatusFa(t.status)}</small></span><span>‹</span></button>`).join("")}</div>`
+      : `<p>هنوز تیکتی نداری؛ اگر سؤالی داری تیکت تازه بزن.</p>`}
+      <button class="cta" onclick="openNewTicket()">تیکت تازه</button>
+      <button class="cta ghost" onclick="closeModal()">بستن</button>`);
+  } catch (e) {
+    if (e.status === 401) { clearSession(); closeModal(); openLogin(() => go("profile")); return; }
+    openModal(`<h3>پشتیبانی و تیکت‌ها</h3><p>آوردن تیکت‌ها ناموفق بود.</p>
+      <button class="cta ghost" onclick="closeModal()">بستن</button>`);
+  }
+}
+function openNewTicket() {
+  openModal(`<h3>تیکت تازه</h3>
+    <div class="field"><label>موضوع</label><input id="ticket-subject" maxlength="255" placeholder="موضوع پیامت"></div>
+    <div class="field"><label>پیام</label><textarea id="ticket-message" maxlength="4000" rows="5" placeholder="پیامت را بنویس…"></textarea></div>
+    <button class="cta" id="ticket-send" onclick="sendNewTicket()">ارسال تیکت</button>
+    <button class="cta ghost" onclick="openTickets()">بازگشت</button>`);
+}
+async function sendNewTicket() {
+  const subject = $("#ticket-subject").value.trim();
+  const message = $("#ticket-message").value.trim();
+  if (!subject || !message) return toast("موضوع و پیام را بنویس.");
+  const btn = $("#ticket-send"); btn.disabled = true; btn.textContent = "در حال ارسال…";
+  try {
+    const t = await api("/tickets", { method: "POST", json: { subject, message } });
+    toast("تیکتت ارسال شد.");
+    openTicket(t.id);
+  } catch (e) {
+    btn.disabled = false; btn.textContent = "ارسال تیکت";
+    toast(e.status === 401 ? "اول وارد شو." : "ارسال تیکت انجام نشد.");
+  }
+}
+async function openTicket(id) {
+  openModal(`<h3>تیکت</h3><div class="loading"><div class="spin"></div>در حال آوردن…</div>`);
+  try {
+    const t = await api("/tickets/" + id);
+    const msgs = (t.messages || []).map(m => `
+      <div class="ticketmsg ${m.sender === "admin" ? "admin" : "user"}">
+        <b>${m.sender === "admin" ? "پشتیبانی" : "تو"}</b><p>${esc(m.body)}</p></div>`).join("");
+    openModal(`<h3>${esc(t.subject)}</h3>
+      <p>وضعیت: ${ticketStatusFa(t.status)}</p>
+      <div class="ticketthread">${msgs || "<p>پیامی نیست.</p>"}</div>
+      ${t.status === "closed" ? `<p>این تیکت بسته شده است؛ برای ادامه تیکت تازه بزن.</p>`
+      : `<div class="field"><label>پاسخ تو</label><textarea id="ticket-reply" maxlength="4000" rows="4" placeholder="پاسخت را بنویس…"></textarea></div>
+         <button class="cta" id="ticket-reply-send" onclick="sendTicketReply(${t.id})">ارسال پاسخ</button>`}
+      <button class="cta ghost" onclick="openTickets()">بازگشت به تیکت‌ها</button>`);
+  } catch (e) {
+    openModal(`<h3>تیکت</h3><p>آوردن تیکت ناموفق بود.</p>
+      <button class="cta ghost" onclick="openTickets()">بازگشت</button>`);
+  }
+}
+async function sendTicketReply(id) {
+  const body = $("#ticket-reply").value.trim();
+  if (!body) return toast("پاسخت را بنویس.");
+  const btn = $("#ticket-reply-send"); btn.disabled = true; btn.textContent = "در حال ارسال…";
+  try {
+    await api("/tickets/" + id + "/messages", { method: "POST", json: { body } });
+    toast("پاسخت ارسال شد.");
+    openTicket(id);
+  } catch (e) {
+    btn.disabled = false; btn.textContent = "ارسال پاسخ";
+    toast(e.status === 422 ? "این تیکت بسته شده است." : "ارسال پاسخ انجام نشد.");
   }
 }
 

@@ -217,3 +217,13 @@ img{display:block}
 
 /* v24: برچسب نگهداری زیر تصاویر من */
 .retention{padding:0 12px 11px;margin-top:-6px;color:#94A3B8;font-size:12px;font-weight:700}
+
+/* تیکت پشتیبانی پروفایل (سایت + ایتا) */
+.ticketrow{display:block;text-align:right}
+.ticketrow b{display:block;white-space:normal}
+.ticketrow small{display:block;color:var(--mut);font-size:12.5px;margin-top:2px}
+.ticketthread{display:flex;flex-direction:column;gap:10px;margin-top:12px}
+.ticketmsg{border:1px solid var(--line);border-radius:16px;padding:11px 14px;background:#F8FAFC}
+.ticketmsg.admin{background:#EEF4FE;border-color:#C7DBFA}
+.ticketmsg b{font-size:13px;color:var(--blue)}
+.ticketmsg p{white-space:pre-wrap;word-break:break-word;margin-top:3px}
