@@ -61,6 +61,19 @@ class Config:
         "https://chehre.inourai.ir/api/v1/coins/purchases/zibal/callback",
     )
 
+    # برنامک ایتا: توکن برنامه برای اعتبارسنجی Init Data سمت سرور.
+    # تا وقتی APP_EITAA_PROGRAM_TOKEN ست نشده، ورود ایتا با ۵۰۳ رد
+    # می‌شود (fail-closed) — هرگز بدون توکن کاربری ساخته نمی‌شود.
+    # مقدار توکن فقط روی سرور در .env می‌نشیند؛ هرگز در چت، گیت یا
+    # فضای کاری نمی‌آید. سقف تازگی auth_date (ثانیه) هم از env است.
+    EITAA_PROGRAM_TOKEN = os.environ.get("APP_EITAA_PROGRAM_TOKEN", "")
+    try:
+        EITAA_INITDATA_MAX_AGE_SECONDS = int(
+            os.environ.get("APP_EITAA_INITDATA_MAX_AGE", "3600")
+        )
+    except ValueError:
+        EITAA_INITDATA_MAX_AGE_SECONDS = 3600
+
     # توکن ربات بله برای انتشار گالری در کانال @iNourAi (ربات خود چهره‌ساز).
     # تا وقتی ست نشده، انتشار در کانال با خطای روشن رد می‌شود — هرگز
     # توکنی در کد ساخته/کپی نمی‌شود.
