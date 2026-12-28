@@ -5583,7 +5583,7 @@ def admin_list_users():
     elif is_active == "false":
         query = query.filter_by(status="blocked")
     store = request.args.get("store")
-    if store in ("bazaar", "myket"):
+    if store in ("bazaar", "myket", "eitaa"):
         query = query.filter_by(store=store)
     query = query.order_by(AppUser.id.desc())
     users, meta = _paginate(query)
