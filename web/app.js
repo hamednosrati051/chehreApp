@@ -16,8 +16,13 @@ const imgUrl = u => safeUrl(String(u || "").replace(/^https:\/\/chehre\.inourai\
 const faDigits = s => String(s || "").replace(/[۰-۹]/g, d => "۰۱۲۳۴۵۶۷۸۹".indexOf(d)).replace(/[٠-٩]/g, d => "٠١٢٣٤٥٦٧٨٩".indexOf(d));
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 
-let token = localStorage.getItem("chehre_token") || "";
-let refreshToken = localStorage.getItem("chehre_refresh_token") || "";
+/* برنامک ایتا: همان نسخه وب با ورود خودکار ایتا و نشست جدا. */
+const IS_EITAA = !!window.__EITAA__ || location.pathname.startsWith("/eitaa");
+const TOKEN_KEY = IS_EITAA ? "chehre_eitaa_token" : "chehre_token";
+const REFRESH_KEY = IS_EITAA ? "chehre_eitaa_refresh_token" : "chehre_refresh_token";
+const PENDING_KEY = IS_EITAA ? "chehre_eitaa_pending_purchase" : PENDING_KEY;
+let token = localStorage.getItem(TOKEN_KEY) || "";
+let refreshToken = localStorage.getItem(REFRESH_KEY) || "";
 let state = {
   worlds: [], categories: [], trends: [], announcements: [],
   settings: {}, packs: [], balance: null, me: null, welcomePacket: null,
@@ -36,12 +41,12 @@ const settingNum = v => {
 };
 function setSession(newToken, newRefresh) {
   token = newToken || "";
-  if (token) localStorage.setItem("chehre_token", token);
-  else localStorage.removeItem("chehre_token");
+  if (token) localStorage.setItem(TOKEN_KEY, token);
+  else localStorage.removeItem(TOKEN_KEY);
   if (newRefresh !== undefined) {
     refreshToken = newRefresh || "";
-    if (refreshToken) localStorage.setItem("chehre_refresh_token", refreshToken);
-    else localStorage.removeItem("chehre_refresh_token");
+    if (refreshToken) localStorage.setItem(REFRESH_KEY, refreshToken);
+    else localStorage.removeItem(REFRESH_KEY);
   }
 }
 function clearSession() { setSession("", ""); }
@@ -140,6 +145,7 @@ function worldCard(w) {
     <div class="nm">${esc(w.name)}</div></button>`;
 }
 function promoBanner() {
+  if (IS_EITAA) return "";
   return `<div class="promo"><b>نسخه اندروید چهره‌ساز</b>
     <p>گوشی اندرویدی داری؟ اپ چهره‌ساز را از بازار یا مایکت بگیر.</p>
     <div class="btns"><a class="gold" href="${BAZAAR_URL}" target="_blank" rel="noopener">دریافت از بازار</a>
@@ -210,6 +216,7 @@ function promoItemHtml(it) {
   </div>`;
 }
 function promoSection() {
+  if (IS_EITAA) return "";
   const items = promoItems();
   if (items === null) return nouraPromo() + secondPromo();
   const slides = items.map(promoItemHtml).filter(Boolean);
@@ -236,6 +243,7 @@ function bindPromoCarousel() {
   }, { passive: true });
 }
 function iosGuide() {
+  if (IS_EITAA) return "";
   const isIos = /iPhone|iPad|iPod/.test(navigator.userAgent);
   const standalone = window.navigator.standalone || matchMedia("(display-mode: standalone)").matches;
   if (!isIos || standalone) return "";
@@ -469,7 +477,25 @@ function showGiftModal(next, giftOn) {
   };
   return true;
 }
+async function eitaaLogin() {
+  const wa = window.Eitaa && window.Eitaa.WebApp;
+  if (!wa || !wa.initData) return false;
+  try {
+    const r = await api("/auth/eitaa", { method: "POST", json: { init_data: wa.initData } });
+    setSession(r.token, r.refresh_token || "");
+    const wp = normalizeWelcomePacket(r.welcome_packet);
+    if (wp) state.welcomePacket = wp;
+    return true;
+  } catch (e) { return false; }
+}
 function openLogin(next) {
+  if (IS_EITAA) {
+    eitaaLogin().then(async ok => {
+      if (ok) { await loadUser(); closeModal(); if (typeof next === "function") next(); else go(state.tab); }
+      else toast("ورود با ایتا انجام نشد؛ برنامک را ببند و دوباره باز کن.");
+    });
+    return;
+  }
   const loginHint = giftEnabled()
     ? "شماره موبایلت را وارد کن؛ با اولین ورود ۱ تصویر هدیه می‌گیری."
     : settingOn(state.settings.welcome_packet_enabled)
@@ -947,10 +973,17 @@ async function payZibal() {
   try {
     /* fallback=true: مسیر فعلی بک‌اند برای پرداخت زیبال وقتی پرچم
        مستقیم پک خاموش است ولی دکمه جایگزین روشن است. */
-    const r = await api("/coins/purchases/zibal", { method: "POST", json: { pack_id: state.selectedPack, fallback: true, source: "web" } });
+    const r = await api("/coins/purchases/zibal", { method: "POST", json: { pack_id: state.selectedPack, fallback: true, source: IS_EITAA ? "eitaa" : "web", store: IS_EITAA ? "eitaa" : undefined } });
     if (!/^https:\/\//.test(String(r.payment_url || ""))) throw new Error("bad payment url");
-    localStorage.setItem("chehre_pending_purchase", String(r.purchase_id));
-    location.href = r.payment_url;
+    localStorage.setItem(PENDING_KEY, String(r.purchase_id));
+    const wa = window.Eitaa && window.Eitaa.WebApp;
+    if (IS_EITAA && wa && wa.openLink) {
+      /* درگاه زیبال باید خارج از ایتا باز شود؛ برگشت کاربر با
+         visibilitychange وضعیت پرداخت را بررسی می‌کند. */
+      wa.openLink(r.payment_url);
+      btn.disabled = false; btn.textContent = "پرداخت";
+      toast("درگاه پرداخت در مرورگر باز شد؛ بعد از پرداخت به ایتا برگرد.", 5000);
+    } else location.href = r.payment_url;
   } catch (e) {
     btn.disabled = false; btn.textContent = "پرداخت";
     if (e.status === 403) toast("پرداخت برای این بسته فعلاً فعال نیست.");
@@ -1016,7 +1049,7 @@ async function loadUser() {
 }
 let recheckRunning = false;
 async function recheckPendingPurchase(retries = 5) {
-  const pid = localStorage.getItem("chehre_pending_purchase");
+  const pid = localStorage.getItem(PENDING_KEY);
   if (!pid || !token || recheckRunning) return;
   recheckRunning = true;
   try {
@@ -1026,7 +1059,7 @@ async function recheckPendingPurchase(retries = 5) {
         r = await api(`/coins/purchases/${pid}/zibal/recheck`, { method: "POST" });
       } catch (e) {
         if (e.status === 404 || e.status === 400) {
-          localStorage.removeItem("chehre_pending_purchase");
+          localStorage.removeItem(PENDING_KEY);
           return;
         }
         /* 502/503: درگاه در دسترس نیست؛ بعداً دوباره بررسی می‌شود. */
@@ -1035,14 +1068,14 @@ async function recheckPendingPurchase(retries = 5) {
       }
       /* بک‌اند وضعیت موفق را verified/consumed برمی‌گرداند، نه paid. */
       if (r.status === "verified" || r.status === "consumed" || r.already_credited) {
-        localStorage.removeItem("chehre_pending_purchase");
+        localStorage.removeItem(PENDING_KEY);
         await loadUser();
         toast("پرداخت موفق بود؛ سکه‌ها اضافه شدند 🎉", 5000);
         if (state.tab === "profile") renderProfile();
         return;
       }
       if (r.status === "failed") {
-        localStorage.removeItem("chehre_pending_purchase");
+        localStorage.removeItem(PENDING_KEY);
         await loadUser();
         toast("پرداخت کامل نشد؛ پولی از حسابت کم نشده است.", 5000);
         if (state.tab === "profile") renderProfile();
@@ -1076,6 +1109,11 @@ async function init() {
     view.innerHTML = `<div class="empty"><div class="big">📡</div>اتصال برقرار نشد.<br>
       <button class="cta" style="max-width:240px;margin:14px auto 0" onclick="init()">تلاش دوباره</button></div>`;
     return;
+  }
+  if (IS_EITAA) {
+    await eitaaLogin();
+    const wa = window.Eitaa && window.Eitaa.WebApp;
+    if (wa) { try { wa.ready(); wa.expand(); } catch (e) { /* بی‌اثر */ } }
   }
   await loadUser();
   const q = new URLSearchParams(location.search);

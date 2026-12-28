@@ -50,6 +50,7 @@ from .models import (
     AppWorld,
 )
 from .services import bale as bale_svc
+from .services import eitaa as eitaa_svc
 from .services import bazaar as bazaar_svc
 from .services import coins as coins_svc
 from .services import fcm as fcm_svc
@@ -248,7 +249,7 @@ def _is_v24_client(body):
     """مشتری نسخه‌ی ۲۴ به بعد یا وب (platform='web')."""
     version = _client_version_code(body)
     platform = str((body or {}).get("platform") or "").strip().lower()
-    return bool((version is not None and version >= 24) or platform == "web")
+    return bool((version is not None and version >= 24) or platform in ("web", "eitaa"))
 
 
 def _welcome_eligible_for_new_user(body):
@@ -328,8 +329,8 @@ def _record_login_client(user, body):
     if version is not None and 1 <= version <= 10000:
         user.last_app_version_code = version
     platform = str((body or {}).get("platform") or "").strip().lower()
-    if platform == "web":
-        user.last_platform = "web"
+    if platform in ("web", "eitaa"):
+        user.last_platform = platform
     else:
         store = _valid_store(body)
         if store:
@@ -663,6 +664,53 @@ def bazaar_login():
     _record_login_client(user, body)
     user.last_login_at = datetime.datetime.utcnow()
     return _login_response(user, is_new, body)
+
+
+
+
+@auth_bp.post("/auth/eitaa")
+def eitaa_login():
+    """ورود خودکار برنامک ایتا با Init Data امضاشده (بدون موبایل)."""
+    token = current_app.config.get("EITAA_PROGRAM_TOKEN") or ""
+    if not token:
+        return jsonify({"error": "eitaa not configured"}), 503
+    body = request.json or {}
+    max_age = current_app.config.get("EITAA_INITDATA_MAX_AGE_SECONDS") or 3600
+    validated = eitaa_svc.validate_init_data(body.get("init_data"), token, max_age)
+    if validated is None:
+        return jsonify({"error": "invalid init data"}), 401
+    eitaa_user = validated["user"]
+    eitaa_id = str(eitaa_user["id"])
+    login_body = {"platform": "eitaa", "app_version_code": 24}
+    user = AppUser.query.filter_by(eitaa_user_id=eitaa_id).first()
+    is_new = user is None
+    if user is None:
+        gift = _entry_gift_enabled()
+        name = " ".join(
+            str(eitaa_user.get(k) or "").strip()
+            for k in ("first_name", "last_name")
+        ).strip()[:100] or None
+        user = AppUser(
+            eitaa_user_id=eitaa_id,
+            mobile=None,
+            name=name,
+            free_image_credits=1 if gift else 0,
+            free_voice_credits=0,
+            store="eitaa",
+            welcome_packet_eligible=_welcome_eligible_for_new_user(login_body),
+        )
+        db.session.add(user)
+    _record_login_client(user, login_body)
+    user.last_login_at = datetime.datetime.utcnow()
+    try:
+        return _login_response(user, is_new, login_body)
+    except IntegrityError:
+        db.session.rollback()
+        user = AppUser.query.filter_by(eitaa_user_id=eitaa_id).first()
+        if user is None:
+            return jsonify({"error": "login failed"}), 500
+        user.last_login_at = datetime.datetime.utcnow()
+        return _login_response(user, False, login_body)
 
 
 @auth_bp.post("/auth/bazaar/link")
@@ -2829,7 +2877,12 @@ def _zibal_result_page(title, message, ok, footer, source=None):
     مثل قبل می‌ماند."""
     color = "#1a7f37" if ok else "#b42318"
     button = ""
-    if source == "web":
+    if source == "eitaa":
+        button = (
+            '<p style="margin-top:28px;font-size:17px;font-weight:bold">'
+            "به ایتا برگردید؛ سکه‌ها در برنامک چهره‌ساز اضافه شده‌اند.</p>"
+        )
+    elif source == "web":
         button = (
             '<p style="margin-top:28px">'
             '<a href="https://chehre.inourai.ir/" '
@@ -2879,7 +2932,10 @@ def zibal_create_purchase():
     is_fallback = bool(body.get("fallback", False))
     # فقط نسخه‌ی وب source="web" می‌فرستد تا صفحه‌ی نتیجه دکمه‌ی
     # برگشت به سایت بگیرد؛ اپ چیزی نمی‌فرستد و NULL می‌ماند.
-    purchase_source = "web" if body.get("source") == "web" else None
+    is_eitaa = body.get("store") == "eitaa" or body.get("source") == "eitaa"
+    purchase_source = "eitaa" if is_eitaa else (
+        "web" if body.get("source") == "web" else None
+    )
     # v19 مایکت: شاخه‌ی جدا — وقتی درخواست از نسخه‌ی مایکت است، فقط
     # پرچم‌های مایکت (myket_zibal_enabled / show_fallback_button_myket)
     # خوانده می‌شوند و چکِ بازار اجرا نمی‌شود؛ وگرنه دقیقاً همان چکِ
@@ -2888,7 +2944,14 @@ def zibal_create_purchase():
     # «رد»: اگر چکِ بازار اول اجرا شود، با خاموش‌بودن zibal_enabled
     # (پیش‌فرض) هر درخواست مایکت را ۴۰۳ می‌کند و تاگلِ مایکت بی‌اثر
     # می‌ماند.
-    if _valid_store(body) == "myket":
+    if is_eitaa:
+        # برنامک ایتا: پرچم جدا (zibal_enabled_eitaa) و فقط کاربر
+        # ایتایی؛ پرچم‌های پک بازار/مایکت دست نمی‌خورند.
+        if not _setting_bool("zibal_enabled_eitaa", False) or not getattr(
+            g.user, "eitaa_user_id", None
+        ):
+            return jsonify({"error": "zibal is not enabled for this pack"}), 403
+    elif _valid_store(body) == "myket":
         if not getattr(pack, "myket_zibal_enabled", False) and not (
             is_fallback and getattr(pack, "show_fallback_button_myket", False)
         ):
@@ -2906,13 +2969,15 @@ def zibal_create_purchase():
         # اگر اینجا دیده شود، کاربر به آدرس پرداختِ منقضی‌شده‌ی قدیمی
         # فرستاده می‌شود به‌جای ساختن پرداخت تازه.
         .filter(AppPurchase.deleted_at.is_(None))
+        .filter(
+            AppPurchase.source.is_(None)
+            if purchase_source is None
+            else AppPurchase.source == purchase_source
+        )
         .order_by(AppPurchase.id.desc())
         .first()
     )
     if existing is not None:
-        if existing.source != purchase_source:
-            existing.source = purchase_source
-            db.session.commit()
         return jsonify(
             {
                 "purchase_id": existing.id,
@@ -3018,7 +3083,9 @@ def zibal_callback():
             "سکه‌های شما شارژ شد.",
             True,
             (
-                "سکه‌ها به حساب شما اضافه شده است."
+                "به ایتا برگردید؛ سکه‌ها در برنامک چهره‌ساز اضافه شده است."
+                if purchase.source == "eitaa"
+                else "سکه‌ها به حساب شما اضافه شده است."
                 if purchase.source == "web"
                 else "به اپ چهره‌ساز برگردید؛ سکه‌ها همان‌جا به حساب شما اضافه شده است."
             ),
@@ -3081,7 +3148,9 @@ def zibal_callback():
             "سکه‌های شما شارژ شد.",
             True,
             (
-                "سکه‌ها به حساب شما اضافه شده است."
+                "به ایتا برگردید؛ سکه‌ها در برنامک چهره‌ساز اضافه شده است."
+                if purchase.source == "eitaa"
+                else "سکه‌ها به حساب شما اضافه شده است."
                 if purchase.source == "web"
                 else "به اپ چهره‌ساز برگردید؛ سکه‌ها همان‌جا به حساب شما اضافه شده است."
             ),

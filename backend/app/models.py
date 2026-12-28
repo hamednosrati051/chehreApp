@@ -10,6 +10,8 @@ class AppUser(db.Model):
     # اینجا nullable شد. bazaar_account_id شناسه‌ی پایدار کاربر در بازار است.
     mobile = db.Column(db.String(20), unique=True, nullable=True)
     bazaar_account_id = db.Column(db.String(128), unique=True, nullable=True)
+    # برنامک ایتا: شناسه‌ی پایدار کاربر ایتا (افزایشی، nullable، یکتا).
+    eitaa_user_id = db.Column(db.String(64), unique=True, nullable=True)
     name = db.Column(db.String(100))
     free_image_credits = db.Column(db.Integer, default=1, nullable=False)
     free_voice_credits = db.Column(db.Integer, default=1, nullable=False)

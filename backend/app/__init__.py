@@ -1,4 +1,6 @@
-from flask import Flask
+import os
+
+from flask import Flask, Response
 
 from .config import Config
 from .extensions import db
@@ -32,5 +34,27 @@ def create_app(config_class=Config):
     @app.get("/health")
     def health():
         return {"ok": True}
+
+    @app.get("/eitaa/")
+    @app.get("/eitaa")
+    def eitaa_page():
+        """برنامک ایتا: همان نسخه‌ی وب، با اسکریپت رسمی ایتا در head.
+
+        بدون ریدایرکت؛ فایل‌های وب از /static/web/ خوانده می‌شوند و
+        نسخه‌ی سایت (/) دست نمی‌خورد.
+        """
+        path = os.path.join(app.static_folder, "web", "index.html")
+        try:
+            with open(path, encoding="utf-8") as fh:
+                html = fh.read()
+        except OSError:
+            return Response("not found", status=404)
+        inject = (
+            '<base href="/static/web/">'
+            '<script src="https://developer.eitaa.com/eitaa-web-app.js"></script>'
+            "<script>window.__EITAA__=true;</script>"
+        )
+        html = html.replace("<head>", "<head>" + inject, 1)
+        return Response(html, mimetype="text/html")
 
     return app
