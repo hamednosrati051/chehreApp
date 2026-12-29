@@ -415,6 +415,13 @@
       <label>متن پاکت هدیه <textarea id="s-welcome-packet-text" rows="2" placeholder="متنی که همراه پاکت به کاربر نشان داده می‌شود"></textarea></label>
       <button>ذخیره پاکت هدیه</button>
     </form>
+    <form class="grid" onsubmit="saveEitaaDiscountSettings(event)">
+      <h3 style="margin:0;">کد تخفیف ۱۰۰٪ برنامک ایتا</h3>
+      <label><input type="checkbox" id="s-eitaa-discount-enabled"> کد تخفیف ایتا فعال باشد (فقط در برنامک ایتا؛ کاربر با کد، سکه‌ی بسته را بدون پرداخت می‌گیرد)</label>
+      <label>کد تخفیف ایتا <input id="s-eitaa-discount-code" placeholder="همین کد را هنگام ارسال مجدد به پشتیبان ایتا بدهید"></label>
+      <label>سقف استفاده‌ی کلی کد تخفیف ایتا <input id="s-eitaa-discount-max" type="number" min="0" step="1" placeholder="خالی یا صفر یعنی ۵۰ بار"></label>
+      <button>ذخیره کد تخفیف ایتا</button>
+    </form>
     <form class="grid" onsubmit="saveImproveToggle(event)">
       <label><input type="checkbox" id="s-improve" checked> بهبود پرامپت فعال (دکمه‌ی «بهبود پرامپت» در عکس سفارشی؛ خاموش = دکمه در اپ دیده نمی‌شود)</label>
       <button>ذخیره بهبود پرامپت</button>
@@ -1113,6 +1120,9 @@ async function loadSettings(){ loadPublicSettings(); const ss = await api('/admi
   $('s-welcome-packet-enabled').checked = gm.welcome_packet_enabled === '1';
   $('s-welcome-packet-coins').value = gm.welcome_packet_coins || '';
   $('s-welcome-packet-text').value = gm.welcome_packet_text || '';
+  $('s-eitaa-discount-enabled').checked = gm.eitaa_discount_enabled === '1';
+  $('s-eitaa-discount-code').value = gm.eitaa_discount_code || '';
+  $('s-eitaa-discount-max').value = gm.eitaa_discount_max_uses || '';
   $('s-list').innerHTML = ss.length ? `<table><tr><th>کلید</th><th>مقدار</th></tr>` + ss.map(s => `<tr><td>${esc(s.key)}</td><td>${esc(s.value)}</td></tr>`).join('') + '</table>' : '<p class="muted">تنظیمی نیست.</p>'; }
 async function saveSetting(e){ e.preventDefault(); try { await api('/admin/settings', 'PATCH', {key: $('s-key').value.trim(), value: $('s-val').value.trim()}); setMsg('تنظیم ذخیره شد.', true); loadSettings(); } catch(err){ setMsg(err.message); } }
 async function saveGiftToggle(e){ e.preventDefault(); try { await api('/admin/settings', 'PATCH', {key: 'entry_gift_enabled', value: $('s-gift').checked ? '1' : '0'}); setMsg('تنظیم هدیه‌ی ورود ذخیره شد.', true); loadSettings(); } catch(err){ setMsg(err.message); } }
@@ -1132,6 +1142,12 @@ async function saveWelcomePacketSettings(e){ e.preventDefault(); try {
   await api('/admin/settings', 'PATCH', {key: 'welcome_packet_coins', value: $('s-welcome-packet-coins').value.trim()});
   await api('/admin/settings', 'PATCH', {key: 'welcome_packet_text', value: $('s-welcome-packet-text').value.trim()});
   setMsg('تنظیم پاکت هدیه ذخیره شد.', true); loadSettings();
+} catch(err){ setMsg(err.message); } }
+async function saveEitaaDiscountSettings(e){ e.preventDefault(); try {
+  await api('/admin/settings', 'PATCH', {key: 'eitaa_discount_enabled', value: $('s-eitaa-discount-enabled').checked ? '1' : '0'});
+  await api('/admin/settings', 'PATCH', {key: 'eitaa_discount_code', value: $('s-eitaa-discount-code').value.trim()});
+  await api('/admin/settings', 'PATCH', {key: 'eitaa_discount_max_uses', value: $('s-eitaa-discount-max').value.trim()});
+  setMsg('تنظیم کد تخفیف ایتا ذخیره شد.', true); loadSettings();
 } catch(err){ setMsg(err.message); } }
 async function saveMinVersion(e){ e.preventDefault(); try { await api('/admin/settings', 'PATCH', {key: 'min_app_version_code', value: $('s-minver').value.trim()}); setMsg('حداقل نسخه (بازار) ذخیره شد.', true); loadSettings(); } catch(err){ setMsg(err.message); } }
 async function saveMyketMinVersion(e){ e.preventDefault(); try { await api('/admin/settings', 'PATCH', {key: 'min_app_version_code_myket', value: $('s-myket-minver').value.trim()}); setMsg('حداقل نسخه (مایکت) ذخیره شد.', true); loadSettings(); } catch(err){ setMsg(err.message); } }

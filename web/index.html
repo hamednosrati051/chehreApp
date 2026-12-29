@@ -13,6 +13,16 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="چهره‌ساز">
+<script>
+/* برنامک ایتا در دسکتاپ: پارامتر لانچ در آدرس می‌آید و User-Agent
+   نشانه‌ی ایتا ندارد. فقط با همان پارامتر، اسکریپت رسمی ایتا پیش از
+   رندر لود می‌شود تا لاگین خودکار و دکمه بازگشت فعال شوند؛ نسخه‌ی
+   وب بدون پارامتر دست‌نخورده می‌ماند. */
+(function(){var s=location.search+"#"+location.hash;
+if(/[?&#](tgWebAppData|tgWebAppPlatform|tgWebAppVersion)=/.test(s)){
+window.__EITAA__=true;
+document.write('<script src="https://developer.eitaa.com/eitaa-web-app.js"><\/script>');}})();
+</script>
 <link rel="stylesheet" href="style.css?v=20261228announce1">
 </head>
 <body>
@@ -29,6 +39,6 @@
 <div id="modal" class="hidden"><div id="modal-box"></div></div>
 <div id="toast" class="hidden"></div>
 <input type="file" id="file-input" accept="image/*" class="hidden">
-<script src="app.js?v=20261228announce1"></script>
+<script src="app.js?v=20261229eitaa1"></script>
 </body>
 </html>

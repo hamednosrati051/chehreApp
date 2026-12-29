@@ -18,7 +18,8 @@ const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt
 
 /* برنامک ایتا: همان نسخه وب با ورود خودکار ایتا و نشست جدا. */
 const IS_EITAA = !!window.__EITAA__ || location.pathname.startsWith("/eitaa") ||
-  /Eitaa/i.test(navigator.userAgent || "");
+  /Eitaa/i.test(navigator.userAgent || "") ||
+  /[?&#](tgWebAppData|tgWebAppPlatform|tgWebAppVersion)=/.test(location.search + "#" + location.hash);
 const TOKEN_KEY = IS_EITAA ? "chehre_eitaa_token" : "chehre_token";
 const REFRESH_KEY = IS_EITAA ? "chehre_eitaa_refresh_token" : "chehre_refresh_token";
 const PENDING_KEY = IS_EITAA ? "chehre_eitaa_pending_purchase" : "chehre_pending_purchase";
@@ -88,6 +89,7 @@ function refreshSession() {
 async function api(path, opts = {}, retried = false) {
   const headers = Object.assign({}, opts.headers || {});
   if (token) headers["Authorization"] = "Bearer " + token;
+  if (IS_EITAA) headers["X-Chehre-Client"] = "eitaa";
   const fetchOpts = Object.assign({}, opts, { headers });
   if (opts.json !== undefined) {
     headers["Content-Type"] = "application/json";
@@ -1055,6 +1057,10 @@ async function renderProfile() {
       <span class="pr">${p.original_price_toman ? `<span class="orig">${fa(p.original_price_toman)} تومان</span>` : ""}${fa(p.price_toman)} تومان</span>
     </button>`).join("")}
     <button class="cta" id="pay-btn" onclick="payZibal()">پرداخت</button>
+    ${IS_EITAA && settingOn(state.settings.eitaa_discount_enabled) ? `
+    <div class="field" style="margin-top:14px"><label>کد تخفیف</label>
+      <input id="discount-code" dir="ltr" placeholder="کد تخفیف را وارد کن" autocomplete="off"></div>
+    <button class="cta ghost" id="discount-btn" onclick="applyEitaaDiscount()">ثبت کد تخفیف</button>` : ""}
     <div class="rows">
       <button onclick="openHistory()">تاریخچه خرید <span>‹</span></button>
       <button onclick="openTickets()">پشتیبانی و تیکت‌ها <span>‹</span></button>
@@ -1088,6 +1094,27 @@ async function payZibal() {
     else if (e.status === 503) toast("درگاه پرداخت فعلاً در دسترس نیست.");
     else if (e.status === 401) { clearSession(); openLogin(() => go("profile")); }
     else toast("اتصال به درگاه ناموفق بود؛ دوباره تلاش کن.");
+  }
+}
+/* کد تخفیف ۱۰۰٪ برنامک ایتا: سکه‌ی بسته‌ی انتخابی بدون پرداخت،
+   اعتبارسنجی در سرور و فقط برای کاربر ایتا. */
+async function applyEitaaDiscount() {
+  if (!requireLogin(() => go("profile"))) return;
+  const code = ($("#discount-code").value || "").trim();
+  if (!code) return toast("کد تخفیف را وارد کن.");
+  if (!state.selectedPack) return toast("اول یک بسته سکه انتخاب کن.");
+  const btn = $("#discount-btn"); btn.disabled = true; btn.textContent = "در حال بررسی…";
+  try {
+    await api("/coins/purchases/eitaa-discount", { method: "POST", json: { pack_id: state.selectedPack, code } });
+    await loadUser();
+    toast("کد تخفیف ثبت شد؛ سکه‌ها اضافه شدند 🎉", 5000);
+    renderProfile();
+  } catch (e) {
+    btn.disabled = false; btn.textContent = "ثبت کد تخفیف";
+    if (e.status === 422) toast("کد تخفیف درست نیست.");
+    else if (e.status === 409) toast("این کد دیگر قابل استفاده نیست.");
+    else if (e.status === 403) toast("کد تخفیف فعلاً فعال نیست.");
+    else toast("ثبت کد تخفیف ناموفق بود؛ دوباره تلاش کن.");
   }
 }
 async function openHistory() {
@@ -1277,6 +1304,13 @@ setInterval(() => {
 }, 5000);
 async function init() {
   view.innerHTML = `<div class="loading" style="padding-top:90px"><div class="spin"></div>در حال آوردن چهره‌ساز…</div>`;
+  /* برنامک ایتا: لاگین یکپارچه پیش از نمایش صفحه (الزام انتشار ایتا). */
+  if (IS_EITAA) {
+    await eitaaLogin();
+    const wa0 = window.Eitaa && window.Eitaa.WebApp;
+    if (wa0) { try { wa0.ready(); wa0.expand(); } catch (e) { /* بی‌اثر */ } }
+    syncBackButton();
+  }
   try {
     const [worlds, categories, trends, announcements, settings, packs, cfg] = await Promise.all([
       api("/worlds"), api("/categories"), api("/trends"), api("/announcements"),
@@ -1290,11 +1324,6 @@ async function init() {
     view.innerHTML = `<div class="empty"><div class="big">📡</div>اتصال برقرار نشد.<br>
       <button class="cta" style="max-width:240px;margin:14px auto 0" onclick="init()">تلاش دوباره</button></div>`;
     return;
-  }
-  if (IS_EITAA) {
-    await eitaaLogin();
-    const wa = window.Eitaa && window.Eitaa.WebApp;
-    if (wa) { try { wa.ready(); wa.expand(); } catch (e) { /* بی‌اثر */ } }
   }
   await loadUser();
   const q = new URLSearchParams(location.search);

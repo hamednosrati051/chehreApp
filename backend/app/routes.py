@@ -183,6 +183,42 @@ V24_SETTING_DEFAULTS = {
 }
 
 
+# --- برنامک ایتا: محتوای پرریسک فقط در ایتا پنهان می‌شود ---
+# اپ و وب این هدر را نمی‌فرستند و پاسخشان عین قبل است.
+EITAA_HIDDEN_CATEGORY_NAMES = {"انیمه"}
+EITAA_HIDDEN_WORLD_KEYWORDS = (
+    "کریسمس", "بابانوئل", "bts", "جیمین", "جونگ‌کوک", "جونگ کوک",
+    "هالووین", "انیمه", "مانگا", "رونالدو", "تانک چیفتن",
+    "راکت‌انداز", "جنگنده", "بالگرد کبرا", "تکاور", "فرمانده کنار",
+)
+EITAA_HIDDEN_TREND_KEYWORDS = ("انیمه", "مناسبت")
+
+
+def _is_eitaa_client():
+    return (
+        request.headers.get("X-Chehre-Client", "").strip().lower() == "eitaa"
+        or request.args.get("client") == "eitaa"
+    )
+
+
+def _eitaa_hidden_world(world, category_name=None):
+    if world is None:
+        return False
+    if category_name in EITAA_HIDDEN_CATEGORY_NAMES:
+        return True
+    name = (world.name or "").lower()
+    return any(k in name for k in EITAA_HIDDEN_WORLD_KEYWORDS)
+
+
+def _eitaa_hidden_world_ids():
+    cats = {c.id: c.name for c in AppCategory.query.all()}
+    return {
+        w.id
+        for w in AppWorld.query.filter_by(is_active=True).all()
+        if _eitaa_hidden_world(w, cats.get(w.category_id))
+    }
+
+
 def _setting_value(key, default=None):
     row = AppSetting.query.get(key)
     return row.value if row is not None else default
@@ -920,6 +956,8 @@ def list_categories():
         .order_by(AppCategory.sort_order)
         .all()
     )
+    if _is_eitaa_client():
+        cats = [c for c in cats if c.name not in EITAA_HIDDEN_CATEGORY_NAMES]
     return jsonify(
         [
             {
@@ -941,6 +979,12 @@ def list_worlds():
         .order_by(AppWorld.is_featured.desc(), AppWorld.sort_order.desc())
         .all()
     )
+    if _is_eitaa_client():
+        cats = {c.id: c.name for c in AppCategory.query.all()}
+        worlds = [
+            w for w in worlds
+            if not _eitaa_hidden_world(w, cats.get(w.category_id))
+        ]
     # پرچم‌های تازه (نسخه‌ی ۱۰، افزایشی): نبودن ردیف یعنی خودکار.
     fresh = {o.world_id: o.action for o in AppFreshOverride.query.all()}
     return jsonify(
@@ -1252,6 +1296,13 @@ def create_generation():
         world = AppWorld.query.get(body.get("world_id"))
         if not world or not world.is_active:
             return jsonify({"error": "world not found"}), 404
+        if getattr(g.user, "eitaa_user_id", None) and _eitaa_hidden_world(
+            world,
+            (AppCategory.query.get(world.category_id).name
+             if world.category_id and AppCategory.query.get(world.category_id)
+             else None),
+        ):
+            return jsonify({"error": "این دنیا در برنامک ایتا در دسترس نیست."}), 403
         if not body.get("input_url"):
             return jsonify({"error": "input_url required"}), 400
         # مدل اصلی (پولی‌ها): نقش مدل از تنظیمات، وگرنه همان یک مدل
@@ -1367,6 +1418,13 @@ def create_generation_with_image():
     world = AppWorld.query.get(world_id) if world_id else None
     if not world or not world.is_active:
         return jsonify({"error": "world not found"}), 404
+    if getattr(g.user, "eitaa_user_id", None) and _eitaa_hidden_world(
+        world,
+        (AppCategory.query.get(world.category_id).name
+         if world.category_id and AppCategory.query.get(world.category_id)
+         else None),
+    ):
+        return jsonify({"error": "این دنیا در برنامک ایتا در دسترس نیست."}), 403
     from .services import storage as storage_svc
 
     raw = f.read()
@@ -2414,6 +2472,15 @@ def public_gallery():
         else {}
     )
     spent_ids = _spent_generation_ids(gen_ids)
+    if _is_eitaa_client():
+        hidden_ids = _eitaa_hidden_world_ids()
+        rows = [
+            r for r in rows
+            if not (
+                gens.get(r.generation_id) is not None
+                and gens[r.generation_id].world_id in hidden_ids
+            )
+        ]
     out = []
     for r in rows:
         gen = gens.get(r.generation_id)
@@ -2436,7 +2503,7 @@ def public_gallery():
 # ---------------- world detail ----------------
 
 
-PUBLIC_SETTINGS = ("about_us", "support_info", "bug_report_info", "bazaar_url", "myket_url", "rules_privacy", "entry_gift_enabled", "promo_modal_title", "promo_modal_body", "promo_modal_show_number", "promo_modal_enabled", "myket_bazaar_login_disabled", "myket_sms_login_disabled", "slot1_ad1_enabled", "slot1_ad1_title", "slot1_ad1_body", "slot1_ad1_bazaar_url", "slot1_ad1_site_url", "slot1_ad1_icon_url", "slot1_ad1_enabled_myket", "slot1_ad2_enabled", "slot1_ad2_title", "slot1_ad2_body", "slot1_ad2_bazaar_url", "slot1_ad2_site_url", "slot1_ad2_icon_url", "slot1_ad2_enabled_myket", "slot2_enabled", "slot2_enabled_myket", "slot2_adivery_app_id", "slot2_adivery_placement_id", "custom_prompt_improve_enabled", "retention_paid_enabled", "retention_paid_days", "retention_free_enabled", "retention_free_hours", "welcome_packet_enabled", "welcome_packet_coins", "welcome_packet_text", "promo_items_after_trend", "adivery_after_trend")
+PUBLIC_SETTINGS = ("about_us", "support_info", "bug_report_info", "bazaar_url", "myket_url", "rules_privacy", "entry_gift_enabled", "promo_modal_title", "promo_modal_body", "promo_modal_show_number", "promo_modal_enabled", "myket_bazaar_login_disabled", "myket_sms_login_disabled", "slot1_ad1_enabled", "slot1_ad1_title", "slot1_ad1_body", "slot1_ad1_bazaar_url", "slot1_ad1_site_url", "slot1_ad1_icon_url", "slot1_ad1_enabled_myket", "slot1_ad2_enabled", "slot1_ad2_title", "slot1_ad2_body", "slot1_ad2_bazaar_url", "slot1_ad2_site_url", "slot1_ad2_icon_url", "slot1_ad2_enabled_myket", "slot2_enabled", "slot2_enabled_myket", "slot2_adivery_app_id", "slot2_adivery_placement_id", "custom_prompt_improve_enabled", "retention_paid_enabled", "retention_paid_days", "retention_free_enabled", "retention_free_hours", "welcome_packet_enabled", "welcome_packet_coins", "welcome_packet_text", "promo_items_after_trend", "adivery_after_trend", "eitaa_discount_enabled")
 
 # پیش‌فرض‌های اسلات‌های تبلیغاتی خانه (v19، item 6): وقتی ادمین هنوز
 # چیزی ذخیره نکرده، اپ همین‌ها را می‌بیند — تبلیغ اول نورا روشن است،
@@ -2912,6 +2979,63 @@ def _zibal_result_page(title, message, ok, footer, source=None):
         "{b}"
         "</body></html>"
     ).format(t=title, m=message, c=color, f=footer, b=button)
+
+
+@coins_bp.post("/coins/purchases/eitaa-discount")
+@require_auth
+def eitaa_discount_purchase():
+    """کد تخفیف ۱۰۰٪ برنامک ایتا (الزام انتشار: پشتیبان ایتا بتواند
+    حالت اشتراکی را کامل بررسی کند). فقط کاربر ایتا، کد از ادمین
+    (eitaa_discount_code) با کلید روشن/خاموش و سقف استفاده‌ی کلی
+    (eitaa_discount_max_uses، خالی/صفر یعنی پیش‌فرض ۵۰) و سقف هر
+    کاربر ۳ بار. خرید با مبلغ صفر و منبع ایتا ثبت و سکه‌ی بسته
+    (+ هدیه) بدون پرداخت داده می‌شود. اپ و وب این مسیر را ندارند."""
+    import hmac as _hmac
+
+    if not getattr(g.user, "eitaa_user_id", None):
+        return jsonify({"error": "discount is eitaa only"}), 403
+    if not _setting_bool("eitaa_discount_enabled", False):
+        return jsonify({"error": "discount is not enabled"}), 403
+    body = request.json or {}
+    pack = AppCoinPack.query.get(body.get("pack_id"))
+    if pack is None or not pack.is_active:
+        return jsonify({"error": "pack not found"}), 404
+    expected = str(_setting_value("eitaa_discount_code", "") or "").strip()
+    given = str(body.get("code") or "").strip()
+    if not expected or not _hmac.compare_digest(
+        given.upper(), expected.upper()
+    ):
+        return jsonify({"error": "invalid discount code"}), 422
+    max_uses = _setting_int("eitaa_discount_max_uses")
+    if not max_uses or max_uses <= 0:
+        max_uses = 50
+    used = AppPurchase.query.filter_by(
+        gateway="eitaa_discount", status="consumed"
+    ).count()
+    mine = AppPurchase.query.filter_by(
+        gateway="eitaa_discount", status="consumed", user_id=g.user.id
+    ).count()
+    if used >= max_uses or mine >= 3:
+        return jsonify({"error": "discount code exhausted"}), 409
+    purchase = AppPurchase(
+        user_id=g.user.id,
+        pack_id=pack.id,
+        gateway="eitaa_discount",
+        source="eitaa",
+        amount_irr=0,
+        status="pending",
+    )
+    db.session.add(purchase)
+    db.session.commit()
+    zibal_svc.settle_purchase(g.user, pack, purchase)
+    return jsonify(
+        {
+            "ok": True,
+            "purchase_id": purchase.id,
+            "coins": pack.coins,
+            "balance": coins_svc.get_balance(g.user),
+        }
+    )
 
 
 @coins_bp.post("/coins/purchases/zibal")
@@ -3846,6 +3970,13 @@ def list_trends_public():
     شکل پاسخ مثل قبل است؛ فقط ترتیب idها عوض می‌شود."""
     trends = (AppTrend.query.filter(AppTrend.is_active.is_(True))
               .order_by(AppTrend.sort_order, AppTrend.id).all())
+    hidden_ids = set()
+    if _is_eitaa_client():
+        trends = [
+            t for t in trends
+            if not any(k in (t.name or "") for k in EITAA_HIDDEN_TREND_KEYWORDS)
+        ]
+        hidden_ids = _eitaa_hidden_world_ids()
     out = []
     for t in trends:
         rows = (
@@ -3862,7 +3993,7 @@ def list_trends_public():
                 "display_type": t.display_type,
                 # نسخه‌ی ۱۰، افزایشی: اپ‌های قدیمی نمی‌شناسند و دایره‌ی ساده نشان می‌دهند.
                 "show_ring": bool(t.show_ring),
-                "world_ids": [r.world_id for r in rows],
+                "world_ids": [r.world_id for r in rows if r.world_id not in hidden_ids],
             }
         )
     return jsonify(out)
