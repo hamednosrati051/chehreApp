@@ -1058,8 +1058,14 @@ async function renderProfile() {
     </button>`).join("")}
     <button class="cta" id="pay-btn" onclick="payZibal()">پرداخت</button>
     ${IS_EITAA && settingOn(state.settings.eitaa_discount_enabled) ? `
+    <!-- موقت برای بررسی انتشار ایتا: نمایش کد فقط در برنامک ایتاست و
+         بعد از تأیید انتشار باید برداشته شود. -->
+    <div style="margin-top:14px;padding:12px;border:1px solid var(--line);border-radius:14px;text-align:center">
+      <small>کد تخفیف ۱۰۰٪ بررسی</small>
+      <b dir="ltr" style="display:block;margin-top:4px;font-size:18px;letter-spacing:.5px">CHEHRE-EITAA-100</b>
+    </div>
     <div class="field" style="margin-top:14px"><label>کد تخفیف</label>
-      <input id="discount-code" dir="ltr" placeholder="کد تخفیف را وارد کن" autocomplete="off"></div>
+      <input id="discount-code" dir="ltr" value="CHEHRE-EITAA-100" placeholder="کد تخفیف را وارد کن" autocomplete="off"></div>
     <button class="cta ghost" id="discount-btn" onclick="applyEitaaDiscount()">ثبت کد تخفیف</button>` : ""}
     <div class="rows">
       <button onclick="openHistory()">تاریخچه خرید <span>‹</span></button>
