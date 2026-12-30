@@ -305,9 +305,11 @@ def process_image_job(generation_id):
         try:
             world = AppWorld.query.get(gen.world_id) if gen.world_id else None
             model = AppModel.query.get(gen.model_id)
-            # پرامپت: سفارشی (user_prompt) یا مخفی دنیا. سفارشی فقط یک
+            # پرامپت: سفارشی (user_prompt) یا مخفی دنیا. سفارشی یک
             # جمله‌ی شرطی تناسب می‌گیرد (۲۰۲۶-۱۲-۱۷، گزارش کاربر ۲۷۹۲:
             # سر بزرگ‌تر از بدن)؛ اگر آدمی در صحنه نباشد اثری ندارد.
+            # با عکس ورودی، گزاره‌ی حفظ دقیق چهره هم خودکار اضافه
+            # می‌شود (۲۰۲۶-۱۲-۳۰، دستور حامد) تا چهره تغییر نکند.
             prompt = gen.user_prompt or (world.hidden_prompt if world else None)
             if gen.user_prompt:
                 prompt = prompt + (
@@ -316,6 +318,13 @@ def process_image_job(generation_id):
                     " shoulders wider than the head, never enlarge the"
                     " head or face, no caricature, no oversized head."
                 )
+                if gen.input_url:
+                    prompt = prompt + (
+                        " Preserve each person's exact facial identity"
+                        " from the input photo: same face shape, eyes,"
+                        " nose, lips, jawline, skin tone and age. Do not"
+                        " change, beautify, reshape or replace the face."
+                    )
             if not prompt:
                 raise RuntimeError("no prompt for generation")
             # زنجیره‌ی هدیه یک‌بار حساب می‌شود: هم برای مهلت تلاش اول
