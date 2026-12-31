@@ -219,7 +219,7 @@ def _run_worker(test_app, gen_id, script):
     tmp.write(b"fake-input")
     tmp.close()
 
-    def _fake_edit(model, path, prompt, timeout=None):
+    def _fake_edit(model, path, prompt, timeout=None, **kwargs):
         calls.append(model.id)
         action = script.pop(0)
         if isinstance(action, Exception):

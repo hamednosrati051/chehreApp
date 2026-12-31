@@ -229,7 +229,7 @@ def _run_worker(test_app, gen_id, script, with_input=True, usage=None):
     tmp.write(b"fake-input")
     tmp.close()
 
-    def _fake_edit(model, path, prompt):
+    def _fake_edit(model, path, prompt, **kwargs):
         calls.append(("edit", model.id, prompt))
         action = script.pop(0)
         if isinstance(action, Exception):
@@ -239,7 +239,7 @@ def _run_worker(test_app, gen_id, script, with_input=True, usage=None):
             out["usage"] = usage
         return out
 
-    def _fake_generate(model, prompt):
+    def _fake_generate(model, prompt, **kwargs):
         calls.append(("generate", model.id, prompt))
         action = script.pop(0)
         if isinstance(action, Exception):
@@ -468,7 +468,10 @@ def main():
         assert res == "coins", f"reserve failed: {res}"
         calls, downloads = _run_worker(app, wgen.id, [True])
         check("worker with photo calls edit",
-              calls == [("edit", m1.id, "من تو جنگل")], f"got {calls!r}")
+              len(calls) == 1 and calls[0][0] == "edit"
+              and calls[0][1] == m1.id
+              and calls[0][2].startswith("CRITICAL proportion")
+              and "من تو جنگل" in calls[0][2], f"got {calls!r}")
         check("worker with photo downloads input",
               downloads == ["https://fake.local/in.jpg"], f"got {downloads!r}")
         db.session.expire_all()
@@ -485,7 +488,10 @@ def main():
         assert res == "coins", f"reserve failed: {res}"
         calls, downloads = _run_worker(app, ngen.id, [True])
         check("worker no photo calls generate",
-              calls == [("generate", m1.id, "یک کوه برفی")], f"got {calls!r}")
+              len(calls) == 1 and calls[0][0] == "generate"
+              and calls[0][1] == m1.id
+              and calls[0][2].startswith("CRITICAL proportion")
+              and "یک کوه برفی" in calls[0][2], f"got {calls!r}")
         check("worker no photo downloads nothing", downloads == [])
         db.session.expire_all()
         check("worker no photo done",
@@ -498,8 +504,11 @@ def main():
         assert res == "coins", f"reserve failed: {res}"
         calls, _ = _run_worker(app, fgen.id, [RuntimeError("boom"), True])
         check("worker fallback uses generate on second model",
-              calls == [("generate", m1.id, "غروب دریا"),
-                        ("generate", m2.id, "غروب دریا")],
+              len(calls) == 2
+              and [c[1] for c in calls] == [m1.id, m2.id]
+              and all(c[0] == "generate" and "غروب دریا" in c[2]
+                      and c[2].startswith("CRITICAL proportion")
+                      for c in calls),
               f"got {calls!r}")
         db.session.expire_all()
         fgen_fresh = AppGeneration.query.get(fgen.id)
@@ -519,7 +528,10 @@ def main():
         assert res in ("gift", "coins"), f"reserve failed: {res}"
         calls, _ = _run_worker(app, wgen2.id, [True])
         check("world gen still uses hidden_prompt",
-              calls == [("edit", m1.id, "HIDDEN PROMPT دنیای تست")],
+              len(calls) == 1 and calls[0][0] == "edit"
+              and calls[0][1] == m1.id
+              and calls[0][2].startswith("CRITICAL proportion")
+              and calls[0][2].endswith("HIDDEN PROMPT دنیای تست"),
               f"got {calls!r}")
 
         # --- ۱۷) generate_image: اندپوینت درست برای هر provider ---

@@ -35,6 +35,67 @@ def queue_for_source(source):
     return FREE_QUEUE if source in FREE_SOURCES else PAID_QUEUE
 
 
+# گزاره‌ی تناسب سر و بدن (دستور حامد ۲۰۲۶-۱۲-۳۱): بعضی عکس‌های پولی
+# سرشان از بدن بزرگ‌تر و بد تولید می‌شد؛ گزاره‌ی تناسب بیشتر دنیاها
+# انتهای پرامپت بود و مدل نادیده‌اش می‌گرفت. حالا یک گزاره‌ی قوی
+# تناسب + قاب بازتر در ابتدای پرامپت همه‌ی دنیاهای واقع‌گرایانه و
+# عکس سفارشی می‌نشیند. دنیاهای استایل‌دار که سر بزرگ/سبک خاص در
+# آن‌ها عمدی است مستثنا هستند تا خراب نشوند: دسته‌های انیمه (۱۳) و
+# انیمیشن (۲۰) و دنیاهای مشخص زیر (انیمه، فیگور، عروسک سه‌بعدی،
+# انیمه کلاسیک، خمیری، زندگی مجازی، کاریکاتور، عروسکی، سیمپسون‌ها،
+# کارتون دیزنی، ربات عروسکی، عروسک پولیشی، لگو، پوستر کارتونی،
+# ترمیم عکس قدیمی، مینیاتور موزاییکی). در عکس سفارشی اگر خود کاربر
+# سبک استایل‌دار خواسته باشد (کاریکاتور/انیمه/عروسک...) گزاره
+# اضافه نمی‌شود تا با درخواستش نجنگد؛ سنجش فقط روی متن خود کاربر
+# است، نه گزاره‌های الحاقی سیستم.
+PROPORTION_GUARD_PREFIX = (
+    "CRITICAL proportion and framing rule — apply this first, before "
+    "the scene below: every person must have natural, realistic "
+    "head-to-body proportions for their age. Never enlarge the head "
+    "or face; no oversized head, no giant head on a small body, no "
+    "caricature proportions. The shoulders must be clearly wider "
+    "than the head, with a natural neck and torso. Use the input "
+    "photo only for face and identity, never for head size, body "
+    "proportions or selfie perspective. Whenever the scene shows "
+    "the body, frame wider and step the camera back so the head "
+    "sits naturally on the body with comfortable headroom and "
+    "clearly visible shoulders and torso. Only if the scene below "
+    "is an intentional tight close-up of the face alone, keep that "
+    "close-up framing while keeping natural facial proportions. "
+    "Scene: "
+)
+_PROPORTION_STYLIZED_CATEGORY_IDS = {13, 20}
+_PROPORTION_STYLIZED_WORLD_IDS = {
+    2, 9, 10, 11, 12, 35, 51, 66, 76, 77, 102, 173, 185, 217, 508, 522,
+}
+_PROPORTION_CUSTOM_STYLIZED_HINTS = (
+    "caricature", "کاریکاتور", "big head", "oversized head", "سر بزرگ",
+    "chibi", "anime", "انیمه", "cartoon", "کارتون", "doll", "عروسک",
+    "lego", "لگو", "claymation", "خمیری",
+)
+
+
+def apply_proportion_guard(prompt, world=None, custom_text=None):
+    """گزاره‌ی تناسب را ابتدای پرامپت می‌نشاند؛ دنیای استایل‌دار و
+    درخواست استایل‌دارِ خود کاربر در عکس سفارشی دست‌نخورده می‌مانند."""
+    if not prompt:
+        return prompt
+    if world is not None and (
+        getattr(world, "category_id", None)
+        in _PROPORTION_STYLIZED_CATEGORY_IDS
+        or getattr(world, "id", None) in _PROPORTION_STYLIZED_WORLD_IDS
+    ):
+        return prompt
+    if custom_text and any(
+        hint in custom_text.lower()
+        for hint in _PROPORTION_CUSTOM_STYLIZED_HINTS
+    ):
+        return prompt
+    if prompt.startswith(PROPORTION_GUARD_PREFIX):
+        return prompt
+    return PROPORTION_GUARD_PREFIX + prompt
+
+
 celery_app.conf.task_queues = (
     Queue(PAID_QUEUE),
     Queue(FREE_QUEUE),
@@ -87,11 +148,11 @@ GIFT_FIRST_MODEL_TIMEOUT = 60
 GIFT_FALLBACK_MAX_TIMEOUT = 60
 GIFT_CHAIN_BUDGET = 120
 PAID_FIRST_MODEL_TIMEOUT = 150
-# نسخه‌ی ۲۵: «عکس سفارشی» چندعکسی (تا ۴ عکس) دیرتر جواب می‌دهد
+# نسخه‌ی ۲۵: تولید چندعکسی (دنیاها و «عکس سفارشی»، تا ۴ عکس) دیرتر جواب می‌دهد
 # (تست مدل اصلی با ۴ عکس ۱۵۵ ثانیه شد)؛ مهلت مدل اصلی متناسب با
 # تعداد عکس بیشتر می‌شود ولی زیر سقف ۲۵۰ ثانیه‌ای سویپر می‌ماند تا
 # فالبک هم فرصت داشته باشد: ۲ عکس ۱۶۵، ۳ عکس ۱۸۰، ۴ عکس ۱۹۵.
-# تک‌عکس و دنیاها همان ۱۵۰ می‌مانند.
+# تک‌عکس همان ۱۵۰ می‌ماند.
 PAID_MULTI_PHOTO_EXTRA_TIMEOUT = 15
 PAID_MULTI_PHOTO_MAX_TIMEOUT = 195
 
@@ -107,7 +168,7 @@ def _paid_first_model_timeout(input_count):
 
 
 def _generation_input_urls(gen):
-    """همه‌ی عکس‌های ورودی نسل؛ ردیف قدیمی/دنیا فقط input_url دارد."""
+    """همه‌ی عکس‌های ورودی نسل؛ ردیف قدیمی فقط input_url دارد."""
     urls = getattr(gen, "input_urls_json", None)
     if isinstance(urls, list) and urls:
         return [u for u in urls if isinstance(u, str) and u]
@@ -336,6 +397,40 @@ def process_image_job(generation_id):
             # با عکس ورودی، گزاره‌ی حفظ دقیق چهره هم خودکار اضافه
             # می‌شود (۲۰۲۶-۱۲-۳۰، دستور حامد) تا چهره تغییر نکند.
             prompt = gen.user_prompt or (world.hidden_prompt if world else None)
+            input_urls = _generation_input_urls(gen)
+            if world and len(input_urls) > 1:
+                # دنیای چندعکسی: پرامپت مخفی دنیاها برای یک عکس نوشته
+                # شده‌اند؛ این دستور پایانی آن را برای همه‌ی آدم‌های
+                # عکس‌های ورودی تفسیر می‌کند، بدون تغییر پرامپت دنیا.
+                # شخصیت/همراهِ صریحِ طراحی‌شده در صحنه (مثل شخصیت
+                # تاریخی) می‌ماند؛ آدم اضافه‌ی دیگری ساخته نمی‌شود.
+                prompt = prompt + (
+                    f" IMPORTANT MULTI-PHOTO INPUT: There are"
+                    f" {len(input_urls)} input photos. Include every"
+                    " distinct person from all input photos in the"
+                    " final image exactly once, together in the same"
+                    " scene. Wherever the scene prompt says 'the"
+                    " person', 'the subject' or uses singular wording,"
+                    " interpret it as all people from the input"
+                    " photos. Preserve each person's exact facial"
+                    " identity separately from their own input photo:"
+                    " same face shape, eyes, nose, lips, jawline, skin"
+                    " tone, age and gender for every person; preserve"
+                    " hijab exactly as worn by each person in their"
+                    " own input photo. Adapt clothing and pose to the"
+                    " scene separately and appropriately for each"
+                    " person's age and gender. Do not mix, swap, blend"
+                    " or merge faces or identities between people, do"
+                    " not duplicate anyone, and do not change, beautify,"
+                    " reshape or replace any face. Do not add any other"
+                    " person beyond the people in the input photos and"
+                    " any companion or character explicitly designed in"
+                    " the scene prompt. Use wider framing so everyone"
+                    " fits naturally, with realistic head-to-body"
+                    " proportions for every person: heads proportionate"
+                    " to bodies, shoulders wider than heads, never"
+                    " oversized heads or faces, no caricature."
+                )
             if gen.user_prompt:
                 prompt = prompt + (
                     " If people appear in the image, keep natural human"
@@ -364,12 +459,16 @@ def process_image_job(generation_id):
                         " nose, lips, jawline, skin tone and age. Do not"
                         " change, beautify, reshape or replace the face."
                     )
+            # گزاره‌ی قوی تناسب سر و بدن + قاب بازتر در ابتدای پرامپت
+            # (۲۰۲۶-۱۲-۳۱)؛ دنیاهای استایل‌دار مستثنا هستند.
+            prompt = apply_proportion_guard(
+                prompt, world=world, custom_text=gen.user_prompt
+            )
             if not prompt:
                 raise RuntimeError("no prompt for generation")
             # زنجیره‌ی هدیه یک‌بار حساب می‌شود: هم برای مهلت تلاش اول
             # (فقط نسل هدیه) هم برای fallback در except پایین.
             gift_chain = _gift_models_chain(gen)
-            input_urls = _generation_input_urls(gen)
             locals_ = []
             try:
                 if input_urls:
@@ -390,7 +489,7 @@ def process_image_job(generation_id):
 
                 else:
                     # بدون عکس = تولید متنی (فقط نسل سفارشی؛ دنیاها
-                    # همیشه input_url دارند).
+                    # همیشه دست‌کم یک عکس ورودی دارند).
                     def run(m, timeout=None):
                         if timeout is None:
                             return image_svc.generate_image(m, prompt)
