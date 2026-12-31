@@ -463,6 +463,29 @@ fun ProfileScreen(
                 item { Text(it) }
             }
         }
+        // v25: نسخه‌ی اپ پایینِ پایینِ پروفایل (مثل ریلینو) — از
+        // PackageManager خوانده می‌شود تا همیشه با بیلد نصب‌شده یکی
+        // باشد (نسخه ۲.۳ / ۲۵)؛ خواندنش شکست بخورد همین متن می‌ماند.
+        item {
+            val versionLabel = remember {
+                try {
+                    val info = context.packageManager.getPackageInfo(context.packageName, 0)
+                    @Suppress("DEPRECATION")
+                    val code = info.versionCode
+                    val name = info.versionName ?: "2.3"
+                    "نسخه ${toFaDigits(name)} / ${toFaDigits(code.toString())}"
+                } catch (_: Exception) {
+                    "نسخه ۲.۳ / ۲۵"
+                }
+            }
+            Text(
+                versionLabel,
+                color = themed(Color.Gray, Color(0xFFAAB4C4)),
+                fontSize = 12.sp,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+            )
+        }
         // فاصله‌ی ۱۶ پیکسلی تهِ پروفایل تا جعبه‌ی پشتیبانی و لینک‌ها
         // به لبه‌ی پایین صفحه نچسبند.
         item { Spacer(modifier = Modifier.height(16.dp)) }
@@ -683,6 +706,12 @@ fun ProfileScreen(
         )
         else -> Unit
     }
+}
+
+// v25: ارقام لاتین نسخه به فارسی برای نمایش پایین پروفایل.
+private fun toFaDigits(text: String): String {
+    val fa = "۰۱۲۳۴۵۶۷۸۹"
+    return text.map { c -> if (c in '0'..'9') fa[c - '0'] else c }.joinToString("")
 }
 
 @Composable

@@ -4,6 +4,7 @@ import com.google.gson.GsonBuilder
 import com.google.gson.JsonDeserializationContext
 import com.google.gson.JsonDeserializer
 import com.google.gson.JsonElement
+import ir.inourai.newapp.billing.StoreConfig
 import ir.inourai.newapp.data.Session.token
 import java.lang.reflect.Type
 import kotlinx.coroutines.Dispatchers
@@ -31,6 +32,11 @@ import retrofit2.http.Path
 // TODO: با آدرس واقعی بک‌اند خود اپ عوض شود.
 private const val BASE_URL = "https://chehre.inourai.ir/api/v1/"
 
+/** v25: کد نسخه‌ی همین بیلد — هر جا app_version_code به سرور
+ *  فرستاده می‌شود (ورود و ثبت توکن دستگاه) از همین ثابت می‌آید تا
+ *  با versionCode گریدل (۲۵) یکی بماند. */
+const val APP_VERSION_CODE = 25
+
 data class OtpRequest(val mobile: String, val store: String? = null)
 // v16: store اختیاری است (bazaar/myket)؛ نبودنش یعنی رفتار قدیمی.
 // v24: ورود (OTP و بازار) نسخه‌ی اپ را هم می‌فرستد.
@@ -38,7 +44,7 @@ data class OtpVerify(
     val mobile: String,
     val code: String,
     val store: String? = null,
-    val app_version_code: Int = 24,
+    val app_version_code: Int = APP_VERSION_CODE,
 )
 // v24: پاکت هدیه‌ی ورود — eligible یعنی این کاربر پاکت دارد، claimed
 // یعنی گرفته شده، enabled یعنی از تنظیمات فعال است؛ سکه فقط با claim
@@ -87,7 +93,7 @@ fun balanceCoinsOf(balance: JsonElement?): Int? {
 data class BazaarLoginRequest(
     val account_id: String,
     val store: String? = null,
-    val app_version_code: Int = 24,
+    val app_version_code: Int = APP_VERSION_CODE,
 )
 data class BazaarLinkRequest(val account_id: String, val store: String? = null)
 data class BazaarLinkResponse(val ok: Boolean)
@@ -149,7 +155,14 @@ data class GenerationRequest(
 )
 // v20: «عکس سفارشی» — پرامپت کاربر + عکس اختیاری (input_url)؛
  // پاسخ همان GenerationCreated است.
-data class CustomGenerationRequest(val prompt: String, val input_url: String? = null)
+// v25: تا ۴ عکس ورودی فقط در عکس سفارشی — input_urls همه‌ی عکس‌ها و
+// input_url همان اولی است (سازگاری با بک‌اند/پاسخ قدیمی). بدون عکس
+// هر دو null می‌مانند و Gson اصلاً نمی‌فرستدشان (رفتار قدیمی).
+data class CustomGenerationRequest(
+    val prompt: String,
+    val input_url: String? = null,
+    val input_urls: List<String>? = null,
+)
 // v23: «بهبود پرامپت» — دو پیشنهاد بهتر برای پرامپت کاربر؛ فقط
 // پیشنهاد است و هرگز خودکار جای پرامپت کاربر نمی‌نشیند.
 data class CustomPromptSuggestRequest(val prompt: String)
@@ -329,7 +342,16 @@ data class RegenerateResponse(
     val input_url: String? = null,
     val coin_price: Int = 0,
 )
-data class DeviceTokenRequest(val token: String, val platform: String = "android")
+// v25: ثبت توکن دستگاه در هر اجرا نسخه‌ی اپ و استور همین فلِیور
+// (bazaar/myket از StoreConfig) را هم می‌فرستد تا «آخرین فعالیت»
+// ادمین تازه شود. فیلدهای جدید افزایشی‌اند؛ پاسخ قدیمی (بدون آن‌ها)
+// با همان Response<Unit> مثل قبل خوانده می‌شود.
+data class DeviceTokenRequest(
+    val token: String,
+    val platform: String = "android",
+    val app_version_code: Int = APP_VERSION_CODE,
+    val store: String = StoreConfig.STORE_ID,
+)
 data class Announcement(val id: Long, val title: String, val body: String, val created_at: String? = null)
 // v24: آیتم یکپارچه‌ی باکس/بنر پرومو (promo_items در تنظیمات عمومی)؛
 // type = "box" یا "banner"، فعال‌سازی جدا برای هر فروشگاه/وب.

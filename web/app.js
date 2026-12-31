@@ -32,7 +32,8 @@ let state = {
   customCoins: 10, gallery: [], likedIds: new Set(), customDraft: "",
 };
 let pendingFile = null, pendingPreview = "";
-let customFile = null, customPreview = "", pickTarget = "world";
+let customFiles = [], customPreviews = [], pickTarget = "world";
+const WEB_VERSION_CODE = 25; /* نسخه وب برای ثبت نسخه/فعالیت در ادمین */
 
 /* تنظیمات عمومی ممکن است رشته‌ای ("1"/"45") یا تایپ‌دار (true/45) بیایند. */
 const settingOn = v => v === true || v === 1 ||
@@ -109,6 +110,19 @@ async function api(path, opts = {}, retried = false) {
     throw err;
   }
   return data;
+}
+/* ثبت فعالیت سبک وب (v25): ردیف «وب» با آخرین فعالیت در ادمین.
+   حداکثر هر ۵ دقیقه یک بار، بی‌صدا؛ شکستش هیچ‌چیز را خراب نمی‌کند. */
+let lastActivityPing = 0;
+function pingActivity() {
+  if (!token) return;
+  const now = Date.now();
+  if (now - lastActivityPing < 5 * 60 * 1000) return;
+  lastActivityPing = now;
+  api("/activity", { method: "POST", json: {
+    platform: IS_EITAA ? "eitaa" : "web",
+    app_version_code: WEB_VERSION_CODE,
+  } }).catch(() => { lastActivityPing = 0; });
 }
 function toast(msg, ms = 3400) {
   const t = $("#toast"); t.textContent = msg; t.classList.remove("hidden");
@@ -612,7 +626,7 @@ function openLogin(next) {
          وب مثل نسخه مایکت با پیامک وارد می‌شود، پس درخواست کد با
          store=myket می‌رود. تأیید بدون store است تا ستون store کاربر
          دست نخورد. */
-      await api("/auth/otp/request", { method: "POST", json: { mobile, store: "myket", platform: "web", app_version_code: 24 } });
+      await api("/auth/otp/request", { method: "POST", json: { mobile, store: "myket", platform: "web", app_version_code: WEB_VERSION_CODE } });
       openModal(`<h3>کد ورود</h3><p>کد پیامک‌شده به ${esc(mobile)} را وارد کن.</p>
         <div class="field"><label>کد ورود</label>
           <input id="login-code" dir="ltr" inputmode="numeric" placeholder="123456" maxlength="6" autocomplete="one-time-code"></div>
@@ -623,7 +637,7 @@ function openLogin(next) {
         if (!code) return toast("کد را وارد کن.");
         const b2 = $("#login-verify"); b2.disabled = true; b2.textContent = "در حال بررسی…";
         try {
-          const r = await api("/auth/otp/verify", { method: "POST", json: { mobile, code, platform: "web", app_version_code: 24 } });
+          const r = await api("/auth/otp/verify", { method: "POST", json: { mobile, code, platform: "web", app_version_code: WEB_VERSION_CODE } });
           setSession(r.token, r.refresh_token || "");
           const wp = normalizeWelcomePacket(r.welcome_packet);
           if (wp) state.welcomePacket = wp;
@@ -687,19 +701,27 @@ function openWorld(id, record = true) {
   window.scrollTo(0, 0);
   syncBackButton();
 }
-function pickPhoto(target) { pickTarget = target || "world"; $("#file-input").click(); }
+function pickPhoto(target) {
+  pickTarget = target || "world";
+  /* فقط عکس سفارشی چندتایی است (تا ۴ عکس)؛ دنیا همچنان یک عکس. */
+  $("#file-input").multiple = pickTarget === "custom";
+  $("#file-input").click();
+}
 $("#file-input").addEventListener("change", e => {
-  const f = e.target.files[0];
+  const picked = Array.from(e.target.files || []);
   e.target.value = "";
-  if (!f) return;
-  if (f.size > 20 * 1024 * 1024) { toast("حجم عکس بیشتر از ۲۰ مگابایت است."); return; }
+  if (!picked.length) return;
+  if (picked.some(f => f.size > 20 * 1024 * 1024)) { toast("حجم عکس بیشتر از ۲۰ مگابایت است."); return; }
   if (pickTarget === "custom") {
-    customFile = f;
-    if (customPreview) URL.revokeObjectURL(customPreview);
-    customPreview = URL.createObjectURL(f);
+    for (const f of picked) {
+      if (customFiles.length >= 4) { toast("حداکثر ۴ عکس می‌توانی بدهی."); break; }
+      customFiles.push(f);
+      customPreviews.push(URL.createObjectURL(f));
+    }
     renderCustom();
     return;
   }
+  const f = picked[0];
   pendingFile = f;
   if (pendingPreview) URL.revokeObjectURL(pendingPreview);
   pendingPreview = URL.createObjectURL(f);
@@ -850,14 +872,15 @@ function renderCustom() {
   const bal = state.balance ? fa(state.balance.coins) + " سکه" : "—";
   view.innerHTML = `${header()}
     <div class="sec"><b>✦ عکس سفارشی</b></div>
-    <p class="sub">پرامپتت را بنویس و عکس دلخواهت را بساز. عکس اختیاری است؛ اگر عکس بدهی، همان عکس با پرامپت تو ویرایش می‌شود.</p>
+    <p class="sub">پرامپتت را بنویس و عکس دلخواهت را بساز. عکس اختیاری است و تا ۴ عکس می‌توانی بدهی؛ اگر عکس بدهی، همان عکس‌ها با پرامپت تو ویرایش می‌شوند.</p>
     <button class="selfie" onclick="pickPhoto('custom')">
-      <div class="avatar">${customPreview ? `<img src="${customPreview}" alt="">` :
+      <div class="avatar">${customPreviews.length ? `<img src="${customPreviews[0]}" alt="">` :
         `<svg width="30" height="30" viewBox="0 0 24 24" fill="#fff"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-6.5 8-6.5s8 2.5 8 6.5z"/></svg>`}</div>
-      <div><b>عکس شما (اختیاری)</b><small>${customFile ? esc(customFile.name) : "بدون عکس هم می‌شود ساخت"}</small></div>
-      <span class="change">${customFile ? "تغییر عکس" : "انتخاب عکس"}</span>
+      <div><b>عکس‌های شما (اختیاری)</b><small>${customFiles.length ? fa(customFiles.length) + " عکس انتخاب شده" : "بدون عکس هم می‌شود ساخت"}</small></div>
+      <span class="change">${customFiles.length >= 4 ? "۴ عکس کامل" : customFiles.length ? "افزودن عکس" : "انتخاب عکس"}</span>
     </button>
-    ${customFile ? `<button class="linkbtn" onclick="clearCustomPhoto()">حذف عکس انتخاب‌شده</button>` : ""}
+    ${customFiles.length ? `<div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">${customPreviews.map((src, i) => `<span style="position:relative;display:inline-block"><img src="${src}" alt="" style="width:64px;height:64px;object-fit:cover;border-radius:14px"><button class="linkbtn" style="position:absolute;top:-8px;inset-inline-end:-4px;margin:0;background:#fff;border-radius:50%;width:22px;height:22px;line-height:1" onclick="removeCustomPhoto(${i})" aria-label="حذف عکس">×</button></span>`).join("")}</div>
+    <button class="linkbtn" onclick="clearCustomPhoto()">حذف همه عکس‌های انتخاب‌شده</button>` : ""}
     <div class="field"><label>پرامپت</label>
       <textarea id="custom-prompt" rows="5" maxlength="500" placeholder="مثلاً: من کنار برج ایفل در غروب، لباس رسمی، نور طلایی…">${esc(state.customDraft)}</textarea></div>
     <div id="custom-history"></div>
@@ -870,9 +893,15 @@ function renderCustom() {
   if (token) loadCustomHistory();
 }
 function clearCustomPhoto() {
-  customFile = null;
-  if (customPreview) URL.revokeObjectURL(customPreview);
-  customPreview = "";
+  customPreviews.forEach(src => URL.revokeObjectURL(src));
+  customFiles = [];
+  customPreviews = [];
+  renderCustom();
+}
+function removeCustomPhoto(i) {
+  if (customPreviews[i]) URL.revokeObjectURL(customPreviews[i]);
+  customFiles.splice(i, 1);
+  customPreviews.splice(i, 1);
   renderCustom();
 }
 async function loadCustomHistory() {
@@ -937,13 +966,14 @@ async function startCustom() {
   if (!requireLogin(() => go("custom"))) return;
   const btn = $("#custom-go"); btn.disabled = true; btn.textContent = "در حال شروع…";
   try {
-    let inputUrl = null;
-    if (customFile) {
-      const fd = new FormData(); fd.append("file", customFile);
+    const inputUrls = [];
+    for (const file of customFiles.slice(0, 4)) {
+      const fd = new FormData(); fd.append("file", file);
       const up = await api("/uploads", { method: "POST", body: fd });
-      inputUrl = up.url;
+      inputUrls.push(up.url);
     }
-    const created = await api("/generations/custom", { method: "POST", json: { prompt, input_url: inputUrl } });
+    /* input_url (عکس اول) هم فرستاده می‌شود تا بک‌اند قدیمی نشکند. */
+    const created = await api("/generations/custom", { method: "POST", json: { prompt, input_url: inputUrls[0] || null, input_urls: inputUrls } });
     pollGeneration(created.id);
   } catch (e) {
     btn.disabled = false; btn.textContent = `ساخت عکس ✦ ${fa(state.customCoins)} سکه`;
@@ -1248,6 +1278,7 @@ async function loadUser() {
     };
     const wp = normalizeWelcomePacket(me && me.welcome_packet);
     if (wp) state.welcomePacket = wp;
+    pingActivity();
   } catch (e) {
     if (e.status === 401) {
       clearSession();

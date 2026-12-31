@@ -13,6 +13,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -317,7 +320,13 @@ fun PacksSheet(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                packs.forEach { p ->
+                // v25: لیست پک‌ها اسکرول عمودی دارد تا هر ۶ پک
+                // (از جمله طلاییِ آخر) روی گوشی‌های کوتاه هم دیده
+                // شوند؛ سقف ارتفاع مثل شیت سابقه‌ی پرداخت پروفایل
+                // است تا در باتم‌شیت واقعاً بچرخد. همین شیت از همه‌ی
+                // نقاط (خانه/ساخت/نتیجه/پروفایل/عکس سفارشی) باز می‌شود.
+                LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 620.dp)) {
+                items(packs) { p ->
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -437,6 +446,7 @@ fun PacksSheet(
                         }
                     }
                     HorizontalDivider()
+                }
                 }
                 Spacer(modifier = Modifier.height(16.dp))
             }

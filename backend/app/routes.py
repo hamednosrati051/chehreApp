@@ -1015,6 +1015,24 @@ def list_worlds():
 # (عمومی، مثل /worlds: کاربر لاگین‌نکرده هم آن‌ها را می‌بیند).
 
 
+def _device_client_fields(body):
+    """نسخه و استور فرستاده‌شده در ثبت توکن/فعالیت (نسخه‌ی ۲۵).
+
+    اپ در هر اجرا app_version_code و store (bazaar/myket) می‌فرستد؛
+    وب platform='web' (و ایتا 'eitaa'). مقدار نامعتبر یا نبودن فیلد
+    (اپ قدیمی) None می‌شود تا مقدار قبلی خراب نشود.
+    """
+    version = _client_version_code(body)
+    if version is None or not 1 <= version <= 10000:
+        version = None
+    store = _valid_store(body)
+    if store is None:
+        platform = str((body or {}).get("platform") or "").strip().lower()
+        if platform in ("bazaar", "myket", "web", "eitaa"):
+            store = platform
+    return version, store
+
+
 @content_bp.post("/device-tokens/register")
 @require_auth
 def register_device_token():
@@ -1026,6 +1044,12 @@ def register_device_token():
     platform = body.get("platform") or "android"
     if not isinstance(platform, str):
         platform = "android"
+    platform = platform.strip().lower()[:16] or "android"
+    # نسخه‌ی ۲۵: نسخه/استور هر اجرا روی ردیف توکن و روی کاربر تازه
+    # می‌شود تا ادمین کنار «آخرین فعالیت» نسخه و بازار/مایکت را
+    # ببیند؛ اپ قدیمی که نمی‌فرستد مثل قبل ثبت می‌شود.
+    version, store = _device_client_fields(body)
+    _record_login_client(g.user, body)
     # ثبت اتمی توکن: درج مستقیم؛ اگر توکن از قبل هست، همان ردیف به‌روز
     # می‌شود. بررسیِ «اول بپرس بعد درج کن» مسابقه داشت: دو درخواست
     # هم‌زمان هر دو «نیست» می‌دیدند و هر دو INSERT می‌زدند → خطای 1062
@@ -1037,7 +1061,11 @@ def register_device_token():
         try:
             db.session.add(
                 AppDeviceToken(
-                    user_id=g.user.id, token=token, platform=platform
+                    user_id=g.user.id,
+                    token=token,
+                    platform=platform,
+                    app_version_code=version,
+                    store=store,
                 )
             )
             db.session.commit()
@@ -1050,9 +1078,69 @@ def register_device_token():
             # (حتی اگر همان کاربر دوباره ثبت کند).
             row.user_id = g.user.id
             row.platform = platform
+            # فقط مقدار معتبر تازه جای قبلی را می‌گیرد؛ ثبت دوباره‌ی
+            # اپ قدیمی بدون نسخه/استور، مقدار ثبت‌شده را پاک نمی‌کند.
+            if version is not None:
+                row.app_version_code = version
+            if store is not None:
+                row.store = store
+            # rollback مسابقه‌ی درج، تازه‌سازی کاربر را هم برگردانده بود.
+            _record_login_client(g.user, body)
             row.updated_at = datetime.datetime.utcnow()
             db.session.commit()
             return jsonify({"ok": True})
+    return jsonify({"error": "try again"}), 409
+
+
+@content_bp.post("/activity")
+@require_auth
+def record_activity():
+    """ثبت فعالیت سبک وب (نسخه‌ی ۲۵): ردیف «وب» در نشست‌های ادمین.
+
+    وب توکن پوش ندارد، پس یک ردیف مصنوعی یکتا به‌ازای هر کاربر
+    (token='web:<user_id>'، platform='web') در app_device_tokens
+    به‌روز می‌شود تا «آخرین فعالیت» وب هم کنار نسخه/منبع دیده شود.
+    این ردیف از ارسال پوش کنار گذاشته می‌شود (worker). ایتا هم با
+    platform='eitaa' ردیف خودش را دارد. اپ این مسیر را لازم ندارد
+    (ثبت توکنش همین کار را می‌کند) و اپ قدیمی دست نمی‌خورد.
+    """
+    body = request.json or {}
+    version, store = _device_client_fields(body)
+    platform = str(body.get("platform") or "").strip().lower()
+    if platform not in ("web", "eitaa"):
+        platform = store if store in ("web", "eitaa") else "web"
+    _record_login_client(
+        g.user, {**body, "platform": platform, "store": store}
+    )
+    token = f"{platform}:{g.user.id}"
+    for _attempt in range(3):
+        row = AppDeviceToken.query.filter_by(token=token).first()
+        if row is not None:
+            row.user_id = g.user.id
+            row.platform = platform
+            row.store = platform
+            if version is not None:
+                row.app_version_code = version
+            _record_login_client(
+                g.user, {**body, "platform": platform, "store": store}
+            )
+            row.updated_at = datetime.datetime.utcnow()
+            db.session.commit()
+            return jsonify({"ok": True})
+        try:
+            db.session.add(
+                AppDeviceToken(
+                    user_id=g.user.id,
+                    token=token,
+                    platform=platform,
+                    app_version_code=version,
+                    store=platform,
+                )
+            )
+            db.session.commit()
+            return jsonify({"ok": True})
+        except IntegrityError:
+            db.session.rollback()
     return jsonify({"error": "try again"}), 409
 
 
@@ -1521,17 +1609,55 @@ def create_generation_with_image():
     return jsonify({"id": gen.id, "status": gen.status}), 201
 
 
+CUSTOM_MAX_INPUT_PHOTOS = 4
+
+
+def _parse_custom_input_urls(body):
+    """عکس‌های ورودی «عکس سفارشی» (نسخه‌ی ۲۵): تا ۴ عکس.
+
+    قرارداد تازه input_urls (فهرست) است؛ input_url قدیمی (اپ/وب
+    قبلی) همچنان یک عکس حساب می‌شود. هر دو با هم بیایند، input_urls
+    ملاک است. خروجی (فهرست، خطا) است؛ خطا یعنی درخواست رد شود و
+    هیچ رزروی انجام نشود. دنیاها این مسیر را ندارند و تک‌عکس‌اند.
+    """
+    raw = (body or {}).get("input_urls")
+    if raw is None:
+        single = (body or {}).get("input_url") or None
+        if single is not None and not isinstance(single, str):
+            return None, "عکس ورودی درست نیست."
+        return ([single] if single else []), None
+    if not isinstance(raw, list):
+        return None, "عکس‌های ورودی درست نیستند."
+    urls = []
+    for item in raw:
+        if not isinstance(item, str) or not item.strip() or len(item) > 500:
+            return None, "عکس‌های ورودی درست نیستند."
+        if item not in urls:
+            urls.append(item)
+    if len(urls) > CUSTOM_MAX_INPUT_PHOTOS:
+        return None, "حداکثر ۴ عکس می‌توانی بدهی."
+    return urls, None
+
+
+def _generation_input_urls(gen):
+    """همه‌ی عکس‌های ورودی یک نسل؛ ردیف قدیمی فقط input_url دارد."""
+    urls = getattr(gen, "input_urls_json", None)
+    if isinstance(urls, list) and urls:
+        return [u for u in urls if isinstance(u, str) and u]
+    return [gen.input_url] if gen.input_url else []
+
+
 @generations_bp.post("/generations/custom")
 @require_auth
 def create_custom_generation():
-    """«عکس سفارشی»: پرامپت کاربر + عکس اختیاری.
+    """«عکس سفارشی»: پرامپت کاربر + عکس اختیاری (تا ۴ عکس، نسخه‌ی ۲۵).
 
     ترتیب اعتبارسنجی: پرامپت خالی → 400؛ بلندتر از ۵۰۰ کاراکتر → 400؛
     کلمه‌ی ممنوعه → 422 (پیش از هر رزرو سکه — مسدودشده هیچ‌چیز کم
     نمی‌کند)؛ بعد رزرو سکه (فقط سکه، بدون اعتبار هدیه) و ساخت ردیف.
     با عکس = ویرایش، بدون عکس = تولید متنی؛ هر دو با مدل پولی و از
-    همان ورکر پولی دنیاها. هیچ قید ثابتی (حجاب/سن/تعداد افراد) به
-    پرامپت اضافه نمی‌شود — پرامپت همان‌طور که نوشته شده می‌رود.
+    همان ورکر پولی دنیاها. input_url قدیمی همچنان کار می‌کند و
+    input_urls تا ۴ عکس می‌گیرد؛ input_url ردیف = عکس اول.
     """
     body = request.json or {}
     prompt = body.get("prompt") or ""
@@ -1545,7 +1671,9 @@ def create_custom_generation():
         return jsonify(
             {"error": "پرامپتت یه کلمه غیرمجاز داره؛ عوضش کن و دوباره بزن."}
         ), 422
-    input_url = body.get("input_url") or None
+    input_urls, input_error = _parse_custom_input_urls(body)
+    if input_error:
+        return jsonify({"error": input_error}), 400
     model = _main_image_model()
     if not model or not model.is_active:
         return jsonify({"error": "model not active"}), 409
@@ -1557,7 +1685,9 @@ def create_custom_generation():
         kind="image",
         world_id=None,
         model_id=model.id,
-        input_url=input_url,
+        input_url=input_urls[0] if input_urls else None,
+        # فقط چندعکسی ستون تازه را پر می‌کند؛ تک‌عکس مثل قبل NULL.
+        input_urls_json=input_urls if len(input_urls) > 1 else None,
         user_prompt=prompt,
         coin_cost=cost,
     )
@@ -1972,6 +2102,8 @@ def get_generation(gen_id):
             # (مالکیت بالاتر همین تابع چک شده) تا اپ قبل/بعد را نشان دهد.
             # اپ‌های قدیمی این فیلد را نمی‌شناسند و نادیده می‌گیرند.
             "input_url": gen.input_url,
+            # نسخه‌ی ۲۵، افزایشی: همه‌ی ورودی‌های عکس سفارشی چندعکسی.
+            "input_urls": _generation_input_urls(gen),
             "charged": bool(gen.charged),
             # نسخه‌ی ۱۳، افزایشی: رایگان/هدیه بودن (برای متن اطلاع ۲۴ ساعته).
             "is_free": gen.id not in spent_ids,
@@ -5845,6 +5977,9 @@ def admin_get_user(user_id):
             "sessions": [
                 {
                     "platform": s.platform,
+                    # نسخه‌ی ۲۵: نسخه و استور کنار آخرین فعالیت هر نشست.
+                    "app_version_code": getattr(s, "app_version_code", None),
+                    "store": getattr(s, "store", None),
                     "created_at": s.created_at.isoformat() if s.created_at else None,
                     "updated_at": s.updated_at.isoformat() if s.updated_at else None,
                 }

@@ -103,6 +103,9 @@ import retrofit2.HttpException
 /** سقف طول پرامپت (کاراکتر) — مثل سرور؛ سرور هم همین سقف را اعمال می‌کند. */
 private const val CUSTOM_PROMPT_MAX_CHARS = 500
 
+/** v25: حداکثر عکس ورودی فقط در «عکس سفارشی» (دنیاها همچنان ۱ عکس). */
+private const val CUSTOM_MAX_INPUT_PHOTOS = 4
+
 /** قیمت بخش سفارشی (سکه) — آینه‌ی کلید سرور custom_prompt_coins
  *  (پیش‌فرض ۱۰)؛ سرور موقع رزرو مرجع نهایی است (۴۰۲ اگر کم باشد). */
 private const val CUSTOM_PROMPT_COINS = 10
@@ -112,7 +115,7 @@ private const val CUSTOM_PROMPT_COINS = 10
 /** سلفی انتخاب‌شده را به فایل واقعی در کش تبدیل می‌کند تا آپلود شود
  *  (مثل CreateScreens). */
 private fun uriToFile(context: Context, uri: Uri): File {
-    val out = File(context.cacheDir, "selfie_${System.currentTimeMillis()}.jpg")
+    val out = File(context.cacheDir, "selfie_${System.nanoTime()}.jpg")
     context.contentResolver.openInputStream(uri)?.use { input ->
         out.outputStream().use { output -> input.copyTo(output) }
     }
@@ -164,7 +167,8 @@ fun CustomPromptScreen(
     val context = LocalContext.current
     var prompt by remember { mutableStateOf("") }
     var inlineError by remember { mutableStateOf<String?>(null) }
-    var picked by remember { mutableStateOf<Uri?>(null) }
+    // v25: تا ۴ عکس ورودی (فقط همین بخش؛ دنیاها همچنان یک عکس).
+    var picked by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var cameraUri by remember { mutableStateOf<Uri?>(null) }
     var history by remember { mutableStateOf<List<String>>(emptyList()) }
     var balance by remember { mutableStateOf<Balance?>(null) }
@@ -209,11 +213,20 @@ fun CustomPromptScreen(
     val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
+    // v25: انتخاب چندتایی از گالری؛ سقف ۴ عکس همین‌جا اعمال می‌شود
+    // (اگر بیشتر انتخاب شود، فقط تا سقف برداشته و به کاربر گفته می‌شود).
     val galleryLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.GetContent(),
-    ) { uri ->
-        if (uri != null) {
-            picked = uri
+        ActivityResultContracts.GetMultipleContents(),
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            val room = CUSTOM_MAX_INPUT_PHOTOS - picked.size
+            val fresh = uris.filter { it !in picked }
+            picked = (picked + fresh).take(CUSTOM_MAX_INPUT_PHOTOS)
+            if (fresh.size > room) {
+                notice = "حداکثر ۴ عکس می‌تونی انتخاب کنی؛ اضافه‌ها برداشته نشد"
+            } else {
+                notice = null
+            }
         }
         showPicker = false
     }
@@ -221,7 +234,11 @@ fun CustomPromptScreen(
         ActivityResultContracts.TakePicture(),
     ) { ok ->
         if (ok) {
-            picked = cameraUri
+            cameraUri?.let { uri ->
+                if (picked.size < CUSTOM_MAX_INPUT_PHOTOS && uri !in picked) {
+                    picked = picked + uri
+                }
+            }
         }
         showPicker = false
     }
@@ -413,9 +430,15 @@ fun CustomPromptScreen(
         building = true
         scope.launch {
             try {
-                val inputUrl = picked?.let { Api.uploadFile(uriToFile(context, it)) }
+                // v25: هر عکس جدا آپلود می‌شود؛ input_urls همه و
+                // input_url اولی (سازگاری). بدون عکس هر دو null.
+                val inputUrls = picked.map { Api.uploadFile(uriToFile(context, it)) }
                 val created = Api.service.createCustomGeneration(
-                    CustomGenerationRequest(prompt = text, input_url = inputUrl)
+                    CustomGenerationRequest(
+                        prompt = text,
+                        input_url = inputUrls.firstOrNull(),
+                        input_urls = inputUrls.ifEmpty { null },
+                    )
                 )
                 jobId = created.id
                 // v23: دکمه‌ی شناور «در حال ساخت عکس...» روی همه‌ی صفحه‌ها.
@@ -457,12 +480,14 @@ fun CustomPromptScreen(
                 fontSize = 22.sp,
             )
             Text(
-                "پرامپتت رو بنویس؛ اگه عکس بدی همون رو ویرایش می‌کنه، اگه ندی از صفر می‌سازه.",
+                "پرامپتت رو بنویس؛ می‌تونی تا ۴ عکس بدی تا بر اساس همونا بسازه یا ویرایش کنه، اگه عکس ندی از صفر می‌سازه.",
                 fontSize = 13.sp,
                 color = themed(Color.Gray, Color(0xFFAAB4C4)),
             )
-            // باکس انتخاب عکس (اختیاری) — خالی یا بندانگشتی + تغییر/حذف.
-            if (picked == null) {
+            // v25: باکس انتخاب عکس (اختیاری) — تا ۴ عکس فقط در همین
+            // بخش؛ پیش‌نمایش هر عکس با دکمه‌ی حذف خودش و امکان افزودن
+            // عکس دیگر تا سقف ۴. دنیاها همچنان یک عکس ورودی دارند.
+            if (picked.isEmpty()) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -471,38 +496,80 @@ fun CustomPromptScreen(
                         .clickable { showPicker = true },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(
-                        "+ انتخاب عکس (اختیاری)",
-                        fontSize = 14.sp,
-                        color = themed(Color.Gray, Color(0xFFAAB4C4)),
-                    )
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            "+ انتخاب عکس (اختیاری)",
+                            fontSize = 14.sp,
+                            color = themed(Color.Gray, Color(0xFFAAB4C4)),
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            "تا ۴ عکس می‌تونی انتخاب کنی",
+                            fontSize = 12.sp,
+                            color = themed(Color.Gray, Color(0xFFAAB4C4)),
+                        )
+                    }
                 }
             } else {
-                Box {
-                    AsyncImage(
-                        model = picked,
-                        contentDescription = null,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .aspectRatio(16f / 9f)
-                            .clip(RoundedCornerShape(16.dp)),
-                        contentScale = ContentScale.Crop,
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "${toPersianDigits(picked.size)} از ${toPersianDigits(CUSTOM_MAX_INPUT_PHOTOS)} عکس انتخاب شده",
+                        fontSize = 13.sp,
+                        color = themed(Color.Gray, Color(0xFFAAB4C4)),
                     )
-                    IconButton(
-                        onClick = { picked = null },
-                        modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
+                    picked.chunked(2).forEach { rowUris ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            rowUris.forEach { uri ->
+                                Box(modifier = Modifier.weight(1f)) {
+                                    AsyncImage(
+                                        model = uri,
+                                        contentDescription = null,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .aspectRatio(4f / 3f)
+                                            .clip(RoundedCornerShape(16.dp)),
+                                        contentScale = ContentScale.Crop,
+                                    )
+                                    IconButton(
+                                        onClick = { picked = picked - uri },
+                                        modifier = Modifier.align(Alignment.TopStart).padding(4.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.Close,
+                                            contentDescription = "حذف این عکس",
+                                            tint = Color.White,
+                                        )
+                                    }
+                                }
+                            }
+                            if (rowUris.size == 1) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
+                        }
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Icon(Icons.Rounded.Close, contentDescription = null, tint = Color.White)
+                        if (picked.size < CUSTOM_MAX_INPUT_PHOTOS) {
+                            TextButton(onClick = { showPicker = true }) {
+                                Text("+ افزودن عکس دیگر (تا ۴ عکس)")
+                            }
+                        } else {
+                            Text(
+                                "حداکثر ۴ عکس انتخاب شده",
+                                fontSize = 13.sp,
+                                color = themed(Color.Gray, Color(0xFFAAB4C4)),
+                            )
+                        }
+                        Spacer(modifier = Modifier.weight(1f))
+                        TextButton(onClick = { picked = emptyList() }) {
+                            Text("حذف همه")
+                        }
                     }
-                }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    TextButton(onClick = { showPicker = true }) {
-                        Text("تغییر تصویر")
-                    }
-                    Spacer(modifier = Modifier.weight(1f))
                 }
             }
             // باکس پرامپت + شمارنده‌ی ۵۰۰ کاراکتر + خطای درون‌خطی.
@@ -800,7 +867,7 @@ fun CustomPromptScreen(
                 modifier = Modifier.fillMaxWidth().padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Text("انتخاب عکس", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                Text("انتخاب عکس (تا ۴ عکس)", fontWeight = FontWeight.Bold, fontSize = 18.sp)
                 Spacer(modifier = Modifier.height(20.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(32.dp)) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {

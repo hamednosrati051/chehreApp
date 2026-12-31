@@ -338,6 +338,10 @@ class AppGeneration(db.Model):
     singer_id = db.Column(db.BigInteger, db.ForeignKey("app_singers.id"))
     model_id = db.Column(db.BigInteger, db.ForeignKey("app_models.id"), nullable=False)
     input_url = db.Column(db.String(500))
+    # نسخه‌ی ۲۵ (افزایشی، nullable): همه‌ی عکس‌های ورودی «عکس سفارشی»
+    # (تا ۴ عکس) به‌صورت فهرست JSON؛ input_url همچنان عکس اول است تا
+    # ادمین/حذف ورودی/اپ قدیمی دست نخورد. تک‌عکس و دنیاها NULL می‌مانند.
+    input_urls_json = db.Column(db.JSON, nullable=True)
     # پرامپت خام کاربر برای «عکس سفارشی» (world_id خالی)؛ تولیدهای دنیا None.
     user_prompt = db.Column(db.Text, nullable=True)
     output_url = db.Column(db.String(500))
@@ -486,6 +490,13 @@ class AppDeviceToken(db.Model):
     user_id = db.Column(db.BigInteger, nullable=False, index=True)
     token = db.Column(db.String(255), unique=True, nullable=False)
     platform = db.Column(db.String(16), default="android", nullable=False)
+    # نسخه‌ی ۲۵ (افزایشی، nullable): نسخه و استور اپ در هر ثبت توکن
+    # (هر بار باز شدن اپ) تازه می‌شود تا ادمین کنار «آخرین فعالیت»
+    # نسخه و بازار/مایکت را نشان دهد. اپ قدیمی نمی‌فرستد و NULL
+    # می‌ماند. ردیف وب (platform='web') توکن پوش ندارد و از ارسال
+    # پوش کنار گذاشته می‌شود.
+    app_version_code = db.Column(db.Integer, nullable=True)
+    store = db.Column(db.String(16), nullable=True)
     created_at = db.Column(db.DateTime, server_default=db.func.now(), nullable=False)
     updated_at = db.Column(
         db.DateTime,

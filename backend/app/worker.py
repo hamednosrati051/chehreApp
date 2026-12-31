@@ -87,6 +87,31 @@ GIFT_FIRST_MODEL_TIMEOUT = 60
 GIFT_FALLBACK_MAX_TIMEOUT = 60
 GIFT_CHAIN_BUDGET = 120
 PAID_FIRST_MODEL_TIMEOUT = 150
+# نسخه‌ی ۲۵: «عکس سفارشی» چندعکسی (تا ۴ عکس) دیرتر جواب می‌دهد
+# (تست مدل اصلی با ۴ عکس ۱۵۵ ثانیه شد)؛ مهلت مدل اصلی متناسب با
+# تعداد عکس بیشتر می‌شود ولی زیر سقف ۲۵۰ ثانیه‌ای سویپر می‌ماند تا
+# فالبک هم فرصت داشته باشد: ۲ عکس ۱۶۵، ۳ عکس ۱۸۰، ۴ عکس ۱۹۵.
+# تک‌عکس و دنیاها همان ۱۵۰ می‌مانند.
+PAID_MULTI_PHOTO_EXTRA_TIMEOUT = 15
+PAID_MULTI_PHOTO_MAX_TIMEOUT = 195
+
+
+def _paid_first_model_timeout(input_count):
+    if input_count <= 1:
+        return PAID_FIRST_MODEL_TIMEOUT
+    return min(
+        PAID_MULTI_PHOTO_MAX_TIMEOUT,
+        PAID_FIRST_MODEL_TIMEOUT
+        + PAID_MULTI_PHOTO_EXTRA_TIMEOUT * (input_count - 1),
+    )
+
+
+def _generation_input_urls(gen):
+    """همه‌ی عکس‌های ورودی نسل؛ ردیف قدیمی/دنیا فقط input_url دارد."""
+    urls = getattr(gen, "input_urls_json", None)
+    if isinstance(urls, list) and urls:
+        return [u for u in urls if isinstance(u, str) and u]
+    return [gen.input_url] if gen.input_url else []
 
 
 def _download_to_temp(url):
@@ -318,7 +343,21 @@ def process_image_job(generation_id):
                     " shoulders wider than the head, never enlarge the"
                     " head or face, no caricature, no oversized head."
                 )
-                if gen.input_url:
+                input_urls = _generation_input_urls(gen)
+                if len(input_urls) > 1:
+                    # چندعکسی: چهره‌ی هر شخص جدا از عکس خودش حفظ شود
+                    # تا چهره‌ها با هم قاطی/جابه‌جا/ترکیب نشوند.
+                    prompt = prompt + (
+                        f" There are {len(input_urls)} input photos."
+                        " Preserve each person's exact facial identity"
+                        " separately from their own input photo: same"
+                        " face shape, eyes, nose, lips, jawline, skin"
+                        " tone and age for every person. Do not mix,"
+                        " swap, blend or merge faces between people,"
+                        " and do not change, beautify, reshape or"
+                        " replace any face."
+                    )
+                elif input_urls:
                     prompt = prompt + (
                         " Preserve each person's exact facial identity"
                         " from the input photo: same face shape, eyes,"
@@ -330,15 +369,20 @@ def process_image_job(generation_id):
             # زنجیره‌ی هدیه یک‌بار حساب می‌شود: هم برای مهلت تلاش اول
             # (فقط نسل هدیه) هم برای fallback در except پایین.
             gift_chain = _gift_models_chain(gen)
-            local = None
+            input_urls = _generation_input_urls(gen)
+            locals_ = []
             try:
-                if gen.input_url:
-                    local = _download_to_temp(gen.input_url)
+                if input_urls:
+                    for _u in input_urls:
+                        locals_.append(_download_to_temp(_u))
+                    # تک‌عکس دقیقاً مثل قبل یک مسیر می‌گیرد؛ چندعکسی
+                    # فهرست همه‌ی مسیرها را به مدل می‌دهد.
+                    local_arg = locals_[0] if len(locals_) == 1 else locals_
 
                     def run(m, timeout=None):
                         return image_svc.edit_image(
                             m,
-                            local,
+                            local_arg,
                             prompt,
                             timeout=timeout,
                             free_generation=bool(gift_chain),
@@ -374,7 +418,9 @@ def process_image_job(generation_id):
                             ),
                         )
                     else:
-                        out = run(model, PAID_FIRST_MODEL_TIMEOUT)
+                        out = run(
+                            model, _paid_first_model_timeout(len(input_urls))
+                        )
                 except Exception as first_exc:
                     print(f"gen {gen.id} model {gen.model_id} failed: {first_exc}", flush=True)
                     # هدیه: زنجیره‌ی مدل‌های هدیه (اسلات ۱ تا ۵) را به
@@ -413,6 +459,16 @@ def process_image_job(generation_id):
                                     ),
                                 )
                                 out = run(cand, cand_timeout)
+                            elif len(input_urls) > 1:
+                                # فالبک چندعکسی هم باید پیش از سقف
+                                # ۲۵۰ ثانیه‌ای سویپر تمام شود؛ بودجه‌ی
+                                # باقی‌مانده از شروع اجرا داده می‌شود.
+                                remaining = 235 - (
+                                    time.monotonic() - job_started
+                                )
+                                out = run(
+                                    cand, max(15, min(120, int(remaining)))
+                                )
                             else:
                                 out = run(cand)
                             break
@@ -425,8 +481,11 @@ def process_image_job(generation_id):
                     if out is None:
                         raise last_exc
             finally:
-                if local:
-                    os.unlink(local)
+                for _local in locals_:
+                    try:
+                        os.unlink(_local)
+                    except OSError:
+                        pass
             # کرونِ تولیدهای کهنه ممکن است وسط تماسِ کند با پرووایدر این
             # نسل را ناموفق زده و رزرو را برگردانده باشد؛ در آن صورت نتیجه
             # را دور بنداز — کاربر پولش را پس گرفته و نباید عکس ببیند.
@@ -529,10 +588,16 @@ def deduped_push_tokens():
 
     seen = set()
     tokens = []
+    # ردیف فعالیت وب/ایتا (نسخه‌ی ۲۵) توکن پوش ندارد؛ هرگز انتخاب
+    # نمی‌شود تا تازه‌ترین ردیف وب، توکن واقعی اپ را کنار نزند.
     rows = (
-        AppDeviceToken.query.order_by(
+        AppDeviceToken.query.filter(
+            AppDeviceToken.platform.notin_(("web", "eitaa"))
+        )
+        .order_by(
             AppDeviceToken.updated_at.desc(), AppDeviceToken.id.desc()
-        ).all()
+        )
+        .all()
     )
     for row in rows:
         if row.user_id in seen:
@@ -552,6 +617,7 @@ def newest_token_for_user(user_id):
 
     row = (
         AppDeviceToken.query.filter_by(user_id=user_id)
+        .filter(AppDeviceToken.platform.notin_(("web", "eitaa")))
         .order_by(AppDeviceToken.updated_at.desc(), AppDeviceToken.id.desc())
         .first()
     )

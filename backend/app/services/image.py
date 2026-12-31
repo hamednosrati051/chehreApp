@@ -8,6 +8,15 @@
 import requests
 
 
+def _image_paths(image_path):
+    """مسیر(های) عکس ورودی: تک‌عکس رشته است، چندعکسی فهرست (v25)."""
+    if not image_path:
+        return []
+    if isinstance(image_path, (list, tuple)):
+        return [p for p in image_path if p]
+    return [image_path]
+
+
 def _model_creds(model_row):
     """مشخصات اتصال مدل، مثل نورا: اول ‎__provider__‎، بعد fallback قدیمی.
 
@@ -90,9 +99,15 @@ def _edit_via_chat(model_row, image_path, prompt, timeout=None):
     import base64
 
     api_key, base_url, model_name = _model_creds(model_row)
-    raw = _resized_jpeg_bytes(image_path)
-    mime = "image/jpeg"
-    image_b64 = base64.b64encode(raw).decode("ascii")
+    content = [{"type": "text", "text": prompt}]
+    for path in _image_paths(image_path):
+        image_b64 = base64.b64encode(_resized_jpeg_bytes(path)).decode("ascii")
+        content.append(
+            {
+                "type": "image_url",
+                "image_url": {"url": f"data:image/jpeg;base64,{image_b64}"},
+            }
+        )
     resp = requests.post(
         f"{base_url}/chat/completions",
         headers={
@@ -101,20 +116,7 @@ def _edit_via_chat(model_row, image_path, prompt, timeout=None):
         },
         json={
             "model": model_name,
-            "messages": [
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "text", "text": prompt},
-                        {
-                            "type": "image_url",
-                            "image_url": {
-                                "url": f"data:{mime};base64,{image_b64}"
-                            },
-                        },
-                    ],
-                }
-            ],
+            "messages": [{"role": "user", "content": content}],
             "modalities": ["image", "text"],
         },
         timeout=timeout or 300,
@@ -170,15 +172,23 @@ def _edit_via_cloudflare(
     from PIL import Image
 
     api_key, base_url, model_name = _model_creds(model_row)
-    with Image.open(image_path) as im:
-        im = im.convert("RGB")
-        w, h = im.size
-        scale = min(1.0, 512 / max(w, h))
-        if scale < 1.0:
-            im = im.resize((int(w * scale), int(h * scale)), Image.LANCZOS)
-        buf = io.BytesIO()
-        im.save(buf, "JPEG", quality=90)
-        data = buf.getvalue()
+    paths = _image_paths(image_path)[:4]
+
+    def _small(path):
+        with Image.open(path) as im:
+            im = im.convert("RGB")
+            w, h = im.size
+            scale = min(1.0, 512 / max(w, h))
+            if scale < 1.0:
+                im = im.resize((int(w * scale), int(h * scale)), Image.LANCZOS)
+            buf = io.BytesIO()
+            im.save(buf, "JPEG", quality=90)
+            return buf.getvalue()
+
+    files = {
+        f"input_image_{i}": (f"input{i}.jpg", _small(path), "image/jpeg")
+        for i, path in enumerate(paths)
+    }
     url = f"{base_url}/{model_name}"
     headers = {"Authorization": f"Bearer {api_key}"}
     if via_europe_proxy:
@@ -192,11 +202,18 @@ def _edit_via_cloudflare(
             raise RuntimeError("cloudflare account id not found in base_url")
         url = f"{_EUROPE_PROXY_URL}?cf=1&account={match.group(1).lower()}"
         headers["X-Proxy-Authorization"] = f"Bearer {api_key}"
+    if len(paths) > 1:
+        cf_prompt = (
+            f"Use images 0 to {len(paths) - 1} as the people, each"
+            " person from their own image. " + prompt
+        )
+    else:
+        cf_prompt = "Use image 0 as the person. " + prompt
     resp = requests.post(
         url,
         headers=headers,
-        files={"input_image_0": ("input.jpg", data, "image/jpeg")},
-        data={"prompt": "Use image 0 as the person. " + prompt},
+        files=files,
+        data={"prompt": cf_prompt},
         timeout=timeout or 300,
     )
     if resp.status_code >= 400:
@@ -225,16 +242,26 @@ def _banana(model_row, prompt, image_path=None, timeout=None):
                "Content-Type": "application/json"}
     body = {"model": model_name, "prompt": prompt,
             "image_size": "1:1", "resolution": "1K"}
-    if image_path:
-        # ورودی را کوچک کن: سلفی بزرگ به‌صورت data URL رد می‌شود.
-        raw = _resized_jpeg_bytes(image_path)
+    paths = _image_paths(image_path)
+    if paths:
+        # ورودی‌ها را کوچک کن: سلفی بزرگ به‌صورت data URL رد می‌شود.
+        # چندعکسی (v25) همه‌ی عکس‌ها در image_urls می‌روند.
         body["image_urls"] = [
-            "data:image/jpeg;base64," + base64.b64encode(raw).decode("ascii")]
+            "data:image/jpeg;base64,"
+            + base64.b64encode(_resized_jpeg_bytes(p)).decode("ascii")
+            for p in paths
+        ]
         path = "/images/edits"
     else:
         path = "/images/generations"
     resp = requests.post(f"{base_url}{path}", headers=headers, json=body,
                          timeout=60)
+    if len(paths) > 1 and resp.status_code in (400, 422):
+        # اگر Banana چندعکس را نپذیرفت، فالبک خراب نشود: یک بار با
+        # عکس اول دوباره امتحان می‌شود (به‌جای شکست کل نسل).
+        body["image_urls"] = body["image_urls"][:1]
+        resp = requests.post(f"{base_url}{path}", headers=headers, json=body,
+                             timeout=60)
     if resp.status_code >= 400:
         raise RuntimeError(f"provider http {resp.status_code}: {resp.text[:500]}")
     task_id = resp.json().get("id")
@@ -432,8 +459,9 @@ def _cheapestimagen(model_row, prompt, image_path=None, timeout=None):
     کوچک‌شده (حداکثر ۱۰۲۴) در tempdir ساخته و فقط با لینک امضاشده و
     کوتاه‌عمر به provider داده می‌شود؛ فایل بلافاصله بعد از پایان کار
     حذف می‌شود و لینک اصلی/دائمی عکس کاربر هرگز ارسال نمی‌شود.
-    مهلت تسک ۱۵۰ ثانیه است تا اگر این مدل هنگ کرد، fallback
-    Banana قبل از سقف ۲۵۰ ثانیه‌ای سویپر فرصت داشته باشد.
+    مهلت تسک همان timeout ورکر است (پیش‌فرض ۱۵۰؛ چندعکسی v25 تا
+    ۱۹۵) تا اگر این مدل هنگ کرد، fallback Banana قبل از سقف ۲۵۰
+    ثانیه‌ای سویپر فرصت داشته باشد.
     """
     import os
     import tempfile
@@ -458,22 +486,10 @@ def _cheapestimagen(model_row, prompt, image_path=None, timeout=None):
         "async": True,
         "response_format": "url",
     }
-    tmp_path = None
+    tmp_paths = []
     try:
-        if image_path:
-            raw = _resized_jpeg_bytes(image_path)
-            tmp = tempfile.NamedTemporaryFile(
-                delete=False,
-                prefix="chehre-provider-input-",
-                suffix=".jpg",
-            )
-            try:
-                tmp.write(raw)
-            finally:
-                tmp.close()
-            tmp_path = tmp.name
-            os.chmod(tmp_path, 0o600)
-            token = make_provider_input_token(os.path.basename(tmp_path))
+        paths = _image_paths(image_path)
+        if paths:
             public_base = _app_config_value(
                 "PUBLIC_BASE",
                 "APP_PUBLIC_BASE",
@@ -481,14 +497,33 @@ def _cheapestimagen(model_row, prompt, image_path=None, timeout=None):
             ).rstrip("/")
             if not public_base.startswith("https://"):
                 public_base = "https://chehre.inourai.ir"
-            body["images"] = [
-                {"image_url": f"{public_base}/api/v1/provider-input/{token}"}
-            ]
+            body["images"] = []
+            for one_path in paths:
+                raw = _resized_jpeg_bytes(one_path)
+                tmp = tempfile.NamedTemporaryFile(
+                    delete=False,
+                    prefix="chehre-provider-input-",
+                    suffix=".jpg",
+                )
+                try:
+                    tmp.write(raw)
+                finally:
+                    tmp.close()
+                tmp_paths.append(tmp.name)
+                os.chmod(tmp.name, 0o600)
+                token = make_provider_input_token(os.path.basename(tmp.name))
+                body["images"].append(
+                    {
+                        "image_url": (
+                            f"{public_base}/api/v1/provider-input/{token}"
+                        )
+                    }
+                )
             path = "/images/edits"
         else:
             path = "/images/generations"
 
-        deadline = time.time() + min(int(timeout or 150), 150)
+        deadline = time.time() + int(timeout or 150)
         resp = requests.post(
             f"{base_url}{path}", headers=headers, json=body, timeout=60
         )
@@ -538,7 +573,7 @@ def _cheapestimagen(model_row, prompt, image_path=None, timeout=None):
                 raise RuntimeError(f"cheapestimagen failed: {message}"[:500])
         raise RuntimeError("cheapestimagen timeout")
     finally:
-        if tmp_path:
+        for tmp_path in tmp_paths:
             try:
                 os.unlink(tmp_path)
             except OSError:
@@ -698,10 +733,31 @@ def edit_image(model_row, image_path, prompt, timeout=None, free_generation=Fals
     _, _, model_name = _model_creds(model_row)
     import io
 
+    paths = _image_paths(image_path)
+    if len(paths) > 1:
+        files = [
+            (
+                "image[]",
+                (
+                    f"input{i}.jpg",
+                    io.BytesIO(_resized_jpeg_bytes(p)),
+                    "image/jpeg",
+                ),
+            )
+            for i, p in enumerate(paths)
+        ]
+    else:
+        files = {
+            "image": (
+                "input.jpg",
+                io.BytesIO(_resized_jpeg_bytes(paths[0])),
+                "image/jpeg",
+            )
+        }
     return _call(
         model_row,
         timeout=timeout,
-        files={"image": ("input.jpg", io.BytesIO(_resized_jpeg_bytes(image_path)), "image/jpeg")},
+        files=files,
         data={
             "model": model_name,
             "prompt": prompt,
