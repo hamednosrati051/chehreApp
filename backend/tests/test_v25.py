@@ -1,4 +1,4 @@
-"""نسخه‌ی ۲۵ — تازه‌شدن نسخه/منبع + عکس سفارشی تا ۴ عکس (بک‌اند/وب/ادمین).
+"""نسخه‌ی ۲۵ — تازه‌شدن نسخه/منبع + چندعکسی تا ۴ عکس (بک‌اند/وب/ادمین).
 
 - ثبت توکن دستگاه app_version_code و store می‌گیرد؛ هر اجرا ردیف و
   کاربر را تازه می‌کند؛ اپ قدیمی بدون این فیلدها مثل قبل ثبت می‌شود
@@ -6,7 +6,7 @@
 - ثبت فعالیت وب (POST /activity) ردیف «وب» با آخرین فعالیت می‌سازد
   و آن ردیف هرگز برای پوش انتخاب نمی‌شود.
 - ادمین: نشست‌ها نسخه و استور کنار آخرین فعالیت دارند.
-- عکس سفارشی input_urls تا ۴ عکس می‌پذیرد، input_url قدیمی سازگار
+- عکس سفارشی و دنیاها input_urls تا ۴ عکس می‌پذیرند، input_url قدیمی سازگار
   است، بیشتر از ۴ رد می‌شود و سکه کم نمی‌شود؛ ورکر همه‌ی عکس‌ها را
   به مدل می‌دهد، clause حفظ چهره‌ی هر شخص جداست و مهلت مدل اصلی
   چندعکسی از ۱۵۰ بیشتر و زیر سقف سویپر (۲۵۰) است؛ تک‌عکس همان ۱۵۰.
@@ -21,7 +21,9 @@
 هیچ دست‌زدنی به static/uploads واقعی نیست.
 """
 
+import base64
 import datetime
+import io
 import os
 import sys
 import tempfile
@@ -41,6 +43,7 @@ from app.models import (  # noqa: E402
     AppOtpCode,
     AppSetting,
     AppUser,
+    AppWorld,
 )
 import app.worker as worker_mod  # noqa: E402
 from app.services import image as image_mod  # noqa: E402
@@ -369,6 +372,235 @@ def main():
             {"prompt": "bad", "input_urls": "not-a-list"},
         )
         check("bad input_urls rejected", r.status_code == 400)
+
+        # --- ۴ب) دنیاها هم چندعکسی (بازسازی نسخه‌ی ۲۵) ---
+        world = AppWorld(
+            id=next_id(), name="دنیای تست", slug=f"world-{next_id()}",
+            hidden_prompt="Put the person beside the designed companion.",
+            model_id=m1.id, coin_price=10, is_active=True,
+        )
+        db.session.add(world)
+        db.session.commit()
+        r = _auth(
+            client, token, "/generations", "POST",
+            {"kind": "image", "world_id": world.id,
+             "input_url": urls[0], "input_urls": urls},
+        )
+        check("world 4 photos ok", r.status_code == 201, str(r.status_code))
+        world_gen = AppGeneration.query.get(r.get_json()["id"])
+        check("world input_url is first", world_gen.input_url == urls[0])
+        check("world all inputs stored", world_gen.input_urls_json == urls)
+        db.session.expire_all()
+        check("world charged once (10)",
+              AppCoinBalance.query.get(user.id).balance == 70)
+
+        r = _auth(
+            client, token, "/generations", "POST",
+            {"kind": "image", "world_id": world.id,
+             "input_urls": urls + ["https://fake.local/in5.jpg"]},
+        )
+        check("world 5 photos rejected", r.status_code == 400)
+        db.session.expire_all()
+        check("world 5 photos: balance unchanged",
+              AppCoinBalance.query.get(user.id).balance == 70)
+
+        # آپلود تک‌مرحله‌ای چندفایلی + تک‌فایل قدیمی؛ storage mock است
+        # و هیچ فایل واقعی کاربر/آپلود لمس نمی‌شود.
+        png = base64.b64decode(PNG_B64)
+        stored = []
+        deleted = []
+        orig_upload = storage_mod.upload_bytes
+        orig_delete = storage_mod.delete_url
+        storage_mod.upload_bytes = (
+            lambda data, name: stored.append(name)
+            or f"https://fake.local/up{len(stored)}.png"
+        )
+        storage_mod.delete_url = lambda url: deleted.append(url)
+        try:
+            r = client.post(
+                "/api/v1/generations/with_image",
+                data={
+                    "world_id": str(world.id),
+                    "file": [
+                        (io.BytesIO(png), "a.png"),
+                        (io.BytesIO(png), "b.png"),
+                    ],
+                },
+                content_type="multipart/form-data",
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            check("world multipart 2 photos ok",
+                  r.status_code == 201, str(r.status_code))
+            multi_up = AppGeneration.query.get(r.get_json()["id"])
+            check("world multipart inputs stored",
+                  multi_up.input_urls_json == [
+                      "https://fake.local/up1.png",
+                      "https://fake.local/up2.png",
+                  ])
+            db.session.expire_all()
+            check("world multipart charged once",
+                  AppCoinBalance.query.get(user.id).balance == 60)
+
+            r = client.post(
+                "/api/v1/generations/with_image",
+                data={
+                    "world_id": str(world.id),
+                    "file": (io.BytesIO(png), "single.png"),
+                },
+                content_type="multipart/form-data",
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            check("world multipart single old style ok",
+                  r.status_code == 201, str(r.status_code))
+            single_up = AppGeneration.query.get(r.get_json()["id"])
+            check("world multipart single json null",
+                  single_up.input_urls_json is None)
+            db.session.expire_all()
+            check("world multipart single charged once",
+                  AppCoinBalance.query.get(user.id).balance == 50)
+
+            stored_before = len(stored)
+            r = client.post(
+                "/api/v1/generations/with_image",
+                data={
+                    "world_id": str(world.id),
+                    "file": [
+                        (io.BytesIO(png), f"p{i}.png") for i in range(5)
+                    ],
+                },
+                content_type="multipart/form-data",
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            check("world multipart 5 rejected", r.status_code == 400)
+            check("world multipart 5: nothing stored",
+                  len(stored) == stored_before)
+            db.session.expire_all()
+            check("world multipart 5: balance unchanged",
+                  AppCoinBalance.query.get(user.id).balance == 50)
+
+            # خطای ذخیره‌ی فایل دوم: فایل اولِ همین درخواست پاک و
+            # رزرو برگردانده می‌شود؛ هیچ ردیف/یتیمی نمی‌ماند.
+            upload_calls = []
+
+            def failing_upload(data, name):
+                upload_calls.append(name)
+                if len(upload_calls) == 2:
+                    raise RuntimeError("storage down")
+                return "https://fake.local/up-fail-first.png"
+
+            storage_mod.upload_bytes = failing_upload
+            r = client.post(
+                "/api/v1/generations/with_image",
+                data={
+                    "world_id": str(world.id),
+                    "file": [
+                        (io.BytesIO(png), "ok.png"),
+                        (io.BytesIO(png), "second.png"),
+                    ],
+                },
+                content_type="multipart/form-data",
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            check("world multipart storage failure 500",
+                  r.status_code == 500, str(r.status_code))
+            check("world multipart storage failure cleans first",
+                  deleted == ["https://fake.local/up-fail-first.png"])
+            db.session.expire_all()
+            check("world multipart storage failure refunds",
+                  AppCoinBalance.query.get(user.id).balance == 50)
+        finally:
+            storage_mod.upload_bytes = orig_upload
+            storage_mod.delete_url = orig_delete
+
+        # ورکر دنیای چندعکسی: همه‌ی عکس‌ها + دستور چندنفره‌ی پایانی.
+        world_gen.charged = True
+        db.session.commit()
+        calls, downloads = _run_worker(app, world_gen.id, [True])
+        check("world worker downloads all 4", downloads == urls)
+        check("world worker passes list of 4 paths",
+              isinstance(calls[0][1], list) and len(calls[0][1]) == 4)
+        check("world multi-photo prompt clause",
+              "IMPORTANT MULTI-PHOTO INPUT" in calls[0][2]
+              and "every distinct person" in calls[0][2]
+              and "explicitly designed" in calls[0][2]
+              and "wider framing" in calls[0][2]
+              and "never oversized heads" in calls[0][2])
+        check("world multi timeout 195", calls[0][3] == 195)
+
+        # --- ۴ج) دو تنظیم چندعکسی: پیش‌فرض فعال، خاموش یعنی یک عکس ---
+        r = client.get("/api/v1/app/settings")
+        check("public multi settings default on",
+              r.get_json().get("world_multi_photo_enabled") == "1"
+              and r.get_json().get("custom_multi_photo_enabled") == "1")
+        r = client.get("/api/v1/app-config")
+        check("app-config multi settings default on",
+              r.get_json().get("world_multi_photo_enabled") is True
+              and r.get_json().get("custom_multi_photo_enabled") is True)
+        html = open(
+            os.path.join(
+                os.path.dirname(__file__), "..", "app", "static",
+                "admin.html",
+            ),
+            encoding="utf-8",
+        ).read()
+        check("admin multi toggles present",
+              "s-world-multi-photo" in html
+              and "s-custom-multi-photo" in html
+              and "world_multi_photo_enabled" in html
+              and "custom_multi_photo_enabled" in html)
+
+        _set_setting("world_multi_photo_enabled", "0")
+        _set_setting("custom_multi_photo_enabled", "0")
+        r = client.get("/api/v1/app/settings")
+        check("public multi settings off",
+              r.get_json().get("world_multi_photo_enabled") == "0"
+              and r.get_json().get("custom_multi_photo_enabled") == "0")
+        r = _auth(
+            client, token, "/generations", "POST",
+            {"kind": "image", "world_id": world.id,
+             "input_urls": urls[:2]},
+        )
+        check("world multi off: 2 rejected", r.status_code == 400)
+        r = _auth(
+            client, token, "/generations/custom", "POST",
+            {"prompt": "two", "input_urls": urls[:2]},
+        )
+        check("custom multi off: 2 rejected", r.status_code == 400)
+        db.session.expire_all()
+        check("multi off: balance unchanged",
+              AppCoinBalance.query.get(user.id).balance == 50)
+
+        stored = []
+        orig_upload = storage_mod.upload_bytes
+        storage_mod.upload_bytes = (
+            lambda data, name: stored.append(name)
+            or "https://fake.local/should-not-store.png"
+        )
+        try:
+            r = client.post(
+                "/api/v1/generations/with_image",
+                data={
+                    "world_id": str(world.id),
+                    "file": [
+                        (io.BytesIO(png), "a.png"),
+                        (io.BytesIO(png), "b.png"),
+                    ],
+                },
+                content_type="multipart/form-data",
+                headers={"Authorization": f"Bearer {token}"},
+            )
+        finally:
+            storage_mod.upload_bytes = orig_upload
+        check("world multi off multipart: 2 rejected",
+              r.status_code == 400, str(r.status_code))
+        check("world multi off multipart: nothing stored", stored == [])
+        db.session.expire_all()
+        check("world multi off multipart: balance unchanged",
+              AppCoinBalance.query.get(user.id).balance == 50)
+
+        # برگرداندن هر دو به فعال برای ادامه‌ی تست‌ها.
+        _set_setting("world_multi_photo_enabled", "1")
+        _set_setting("custom_multi_photo_enabled", "1")
 
         # --- ۵) ورکر چندعکسی: همه‌ی عکس‌ها، clause جدا، مهلت بیشتر ---
         gen.charged = True

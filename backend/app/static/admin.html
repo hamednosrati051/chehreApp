@@ -422,6 +422,12 @@
       <label>سقف استفاده‌ی کلی کد تخفیف ایتا <input id="s-eitaa-discount-max" type="number" min="0" step="1" placeholder="خالی یا صفر یعنی ۵۰ بار"></label>
       <button>ذخیره کد تخفیف ایتا</button>
     </form>
+    <form class="grid" onsubmit="saveMultiPhotoSettings(event)">
+      <h3 style="margin:0;">چندعکسی (نسخه‌ی ۲۵)</h3>
+      <label><input type="checkbox" id="s-world-multi-photo" checked> چندعکسی در همه‌ی دنیاها فعال باشد (روشن = کاربر تا ۴ عکس می‌دهد؛ خاموش = فقط یک عکس و متن اپ/وب هم یک‌عکسی می‌شود)</label>
+      <label><input type="checkbox" id="s-custom-multi-photo" checked> چندعکسی در «عکس سفارشی» فعال باشد (روشن = کاربر تا ۴ عکس می‌دهد؛ خاموش = فقط یک عکس و متن اپ/وب هم یک‌عکسی می‌شود)</label>
+      <button>ذخیره چندعکسی</button>
+    </form>
     <form class="grid" onsubmit="saveImproveToggle(event)">
       <label><input type="checkbox" id="s-improve" checked> بهبود پرامپت فعال (دکمه‌ی «بهبود پرامپت» در عکس سفارشی؛ خاموش = دکمه در اپ دیده نمی‌شود)</label>
       <button>ذخیره بهبود پرامپت</button>
@@ -1107,6 +1113,8 @@ async function loadSettings(){ loadPublicSettings(); const ss = await api('/admi
   const gm = {}; ss.forEach(s => gm[s.key] = s.value);
   $('s-gift').checked = gm.entry_gift_enabled !== '0' && (gm.entry_gift_enabled || '').toLowerCase() !== 'false';
   $('s-improve').checked = gm.custom_prompt_improve_enabled !== '0';
+  $('s-world-multi-photo').checked = gm.world_multi_photo_enabled !== '0';
+  $('s-custom-multi-photo').checked = gm.custom_multi_photo_enabled !== '0';
   $('s-sms').checked = gm.sms_login_disabled === '1';
   $('s-myket-bazaar').checked = gm.myket_bazaar_login_disabled !== '0';
   $('s-myket-sms').checked = gm.myket_sms_login_disabled === '1';
@@ -1126,6 +1134,11 @@ async function loadSettings(){ loadPublicSettings(); const ss = await api('/admi
   $('s-list').innerHTML = ss.length ? `<table><tr><th>کلید</th><th>مقدار</th></tr>` + ss.map(s => `<tr><td>${esc(s.key)}</td><td>${esc(s.value)}</td></tr>`).join('') + '</table>' : '<p class="muted">تنظیمی نیست.</p>'; }
 async function saveSetting(e){ e.preventDefault(); try { await api('/admin/settings', 'PATCH', {key: $('s-key').value.trim(), value: $('s-val').value.trim()}); setMsg('تنظیم ذخیره شد.', true); loadSettings(); } catch(err){ setMsg(err.message); } }
 async function saveGiftToggle(e){ e.preventDefault(); try { await api('/admin/settings', 'PATCH', {key: 'entry_gift_enabled', value: $('s-gift').checked ? '1' : '0'}); setMsg('تنظیم هدیه‌ی ورود ذخیره شد.', true); loadSettings(); } catch(err){ setMsg(err.message); } }
+async function saveMultiPhotoSettings(e){ e.preventDefault(); try {
+  await api('/admin/settings', 'PATCH', {key: 'world_multi_photo_enabled', value: $('s-world-multi-photo').checked ? '1' : '0'});
+  await api('/admin/settings', 'PATCH', {key: 'custom_multi_photo_enabled', value: $('s-custom-multi-photo').checked ? '1' : '0'});
+  setMsg('تنظیم چندعکسی ذخیره شد.', true); loadSettings();
+} catch(err){ setMsg(err.message); } }
 async function saveImproveToggle(e){ e.preventDefault(); try { await api('/admin/settings', 'PATCH', {key: 'custom_prompt_improve_enabled', value: $('s-improve').checked ? '1' : '0'}); setMsg('تنظیم بهبود پرامپت ذخیره شد.', true); loadSettings(); } catch(err){ setMsg(err.message); } }
 async function saveSmsToggle(e){ e.preventDefault(); try { await api('/admin/settings', 'PATCH', {key: 'sms_login_disabled', value: $('s-sms').checked ? '1' : '0'}); setMsg('تنظیم ورود با پیامک (بازار) ذخیره شد.', true); loadSettings(); } catch(err){ setMsg(err.message); } }
 async function saveMyketBazaarToggle(e){ e.preventDefault(); try { await api('/admin/settings', 'PATCH', {key: 'myket_bazaar_login_disabled', value: $('s-myket-bazaar').checked ? '1' : '0'}); setMsg('تنظیم ورود با بازار (مایکت) ذخیره شد.', true); loadSettings(); } catch(err){ setMsg(err.message); } }

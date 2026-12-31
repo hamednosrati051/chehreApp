@@ -31,7 +31,7 @@ let state = {
   tab: "home", categoryId: null, searchQ: "", selectedPack: null,
   customCoins: 10, gallery: [], likedIds: new Set(), customDraft: "",
 };
-let pendingFile = null, pendingPreview = "";
+let pendingFiles = [], pendingPreviews = []; /* v25: دنیاها تا ۴ عکس */
 let customFiles = [], customPreviews = [], pickTarget = "world";
 const WEB_VERSION_CODE = 25; /* نسخه وب برای ثبت نسخه/فعالیت در ادمین */
 
@@ -42,6 +42,12 @@ const settingNum = v => {
   const n = Number(faDigits(v));
   return Number.isFinite(n) ? n : 0;
 };
+/* v25: چندعکسی دنیاها/عکس سفارشی از ادمین؛ نبودن کلید یعنی فعال،
+   فقط «0» یعنی خاموش و سقف یک عکس. متن‌ها هم با همین عوض می‌شوند. */
+const worldMultiPhoto = () => String(state.settings.world_multi_photo_enabled ?? "1") !== "0";
+const customMultiPhoto = () => String(state.settings.custom_multi_photo_enabled ?? "1") !== "0";
+const worldMaxPhotos = () => worldMultiPhoto() ? 4 : 1;
+const customMaxPhotos = () => customMultiPhoto() ? 4 : 1;
 function setSession(newToken, newRefresh) {
   token = newToken || "";
   if (token) localStorage.setItem(TOKEN_KEY, token);
@@ -675,6 +681,11 @@ function logout() {
 }
 
 function openWorld(id, record = true) {
+  if (!worldMultiPhoto() && pendingFiles.length > 1) {
+    pendingPreviews.slice(1).forEach(src => URL.revokeObjectURL(src));
+    pendingFiles = pendingFiles.slice(0, 1);
+    pendingPreviews = pendingPreviews.slice(0, 1);
+  }
   const w = state.worlds.find(x => x.id === id);
   if (!w) return;
   if (record) navigateTo({ type: "world", id });
@@ -689,11 +700,12 @@ function openWorld(id, record = true) {
     <div class="back"><button class="arr" onclick="navBack()">→</button><b>${esc(w.name)}</b></div>
     <div class="poster"><img src="${esc(imgUrl(w.sample_image_url))}" alt="${esc(w.name)}"><span class="badge">${fa(w.coin_price)} سکه</span></div>
     <button class="selfie" onclick="pickPhoto()">
-      <div class="avatar" id="selfie-avatar">${pendingPreview ? `<img src="${pendingPreview}" alt="">` :
+      <div class="avatar" id="selfie-avatar">${pendingPreviews.length ? `<img src="${pendingPreviews[0]}" alt="">` :
         `<svg width="30" height="30" viewBox="0 0 24 24" fill="#fff"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-6.5 8-6.5s8 2.5 8 6.5z"/></svg>`}</div>
-      <div><b>عکس شما</b><small>${pendingFile ? esc(pendingFile.name) : "چهره‌تان در این دنیا ساخته می‌شود"}</small></div>
-      <span class="change">${pendingFile ? "تغییر عکس" : "انتخاب عکس"}</span>
+      <div><b>${worldMultiPhoto() ? "عکس‌های شما" : "عکس شما"}</b><small>${pendingFiles.length ? (worldMultiPhoto() ? fa(pendingFiles.length) + " عکس انتخاب شده؛ تا ۴ عکس می‌توانی بدهی" : "یک عکس انتخاب شده") : (worldMultiPhoto() ? "چهره‌تان در این دنیا ساخته می‌شود؛ تا ۴ عکس" : "چهره‌تان در این دنیا ساخته می‌شود")}</small></div>
+      <span class="change">${worldMultiPhoto() && pendingFiles.length >= 4 ? "۴ عکس کامل" : pendingFiles.length ? (worldMultiPhoto() ? "افزودن عکس" : "تغییر عکس") : "انتخاب عکس"}</span>
     </button>
+    ${pendingFiles.length ? `<div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">${pendingPreviews.map((src, i) => `<span style="position:relative;display:inline-block"><img src="${src}" alt="" style="width:64px;height:64px;object-fit:cover;border-radius:14px"><button class="linkbtn" style="position:absolute;top:-8px;inset-inline-end:-4px;margin:0;background:#fff;border-radius:50%;width:22px;height:22px;line-height:1" onclick="removeWorldPhoto(${i})" aria-label="حذف عکس">×</button></span>`).join("")}</div>` : ""}
     <div class="cost"><span>هزینه ساخت: <b>${fa(w.coin_price)} سکه</b></span><span>موجودی: ${bal}</span></div>
     <button class="cta" id="gen-btn" onclick="startGeneration(${w.id})">${hasGift ? `ساخت تصویر <span class="giftbadge">هدیه</span>` : `ساخت عکس ✦ ${fa(w.coin_price)} سکه`}</button>
     ${freeNote}
@@ -703,8 +715,8 @@ function openWorld(id, record = true) {
 }
 function pickPhoto(target) {
   pickTarget = target || "world";
-  /* فقط عکس سفارشی چندتایی است (تا ۴ عکس)؛ دنیا همچنان یک عکس. */
-  $("#file-input").multiple = pickTarget === "custom";
+  /* v25: چندتایی بودن تابع تنظیم ادمین هر بخش است. */
+  $("#file-input").multiple = pickTarget === "custom" ? customMultiPhoto() : worldMultiPhoto();
   $("#file-input").click();
 }
 $("#file-input").addEventListener("change", e => {
@@ -713,32 +725,47 @@ $("#file-input").addEventListener("change", e => {
   if (!picked.length) return;
   if (picked.some(f => f.size > 20 * 1024 * 1024)) { toast("حجم عکس بیشتر از ۲۰ مگابایت است."); return; }
   if (pickTarget === "custom") {
-    for (const f of picked) {
-      if (customFiles.length >= 4) { toast("حداکثر ۴ عکس می‌توانی بدهی."); break; }
-      customFiles.push(f);
-      customPreviews.push(URL.createObjectURL(f));
+    if (!customMultiPhoto()) {
+      customPreviews.forEach(src => URL.revokeObjectURL(src));
+      customFiles = [picked[0]];
+      customPreviews = [URL.createObjectURL(picked[0])];
+    } else {
+      for (const f of picked) {
+        if (customFiles.length >= customMaxPhotos()) { toast("حداکثر ۴ عکس می‌توانی بدهی."); break; }
+        customFiles.push(f);
+        customPreviews.push(URL.createObjectURL(f));
+      }
     }
     renderCustom();
     return;
   }
-  const f = picked[0];
-  pendingFile = f;
-  if (pendingPreview) URL.revokeObjectURL(pendingPreview);
-  pendingPreview = URL.createObjectURL(f);
-  const av = $("#selfie-avatar");
-  if (av) { av.innerHTML = `<img src="${pendingPreview}" alt="">`; }
-  const small = document.querySelector(".selfie small");
-  if (small) small.textContent = f.name;
-  const ch = document.querySelector(".selfie .change");
-  if (ch) ch.textContent = "تغییر عکس";
+  if (!worldMultiPhoto()) {
+    pendingPreviews.forEach(src => URL.revokeObjectURL(src));
+    pendingFiles = [picked[0]];
+    pendingPreviews = [URL.createObjectURL(picked[0])];
+  } else {
+    for (const f of picked) {
+      if (pendingFiles.length >= worldMaxPhotos()) { toast("حداکثر ۴ عکس می‌توانی بدهی."); break; }
+      pendingFiles.push(f);
+      pendingPreviews.push(URL.createObjectURL(f));
+    }
+  }
+  if (currentScreen && currentScreen.type === "world") openWorld(currentScreen.id, false);
 });
+
+function removeWorldPhoto(i) {
+  if (pendingPreviews[i]) URL.revokeObjectURL(pendingPreviews[i]);
+  pendingFiles.splice(i, 1);
+  pendingPreviews.splice(i, 1);
+  if (currentScreen && currentScreen.type === "world") openWorld(currentScreen.id, false);
+}
 
 async function startGeneration(worldId) {
   if (!requireLogin(() => openWorld(worldId))) return;
-  if (!pendingFile) { toast("اول عکست را انتخاب کن."); pickPhoto(); return; }
+  if (!pendingFiles.length) { toast("اول عکست را انتخاب کن."); pickPhoto(); return; }
   const btn = $("#gen-btn"); btn.disabled = true; btn.textContent = "در حال ارسال عکس…";
   const fd = new FormData();
-  fd.append("file", pendingFile);
+  for (const file of pendingFiles.slice(0, worldMaxPhotos())) fd.append("file", file);
   fd.append("world_id", String(worldId));
   try {
     const created = await api("/generations/with_image", { method: "POST", body: fd });
@@ -868,16 +895,21 @@ function openResult(i) {
 function openCustom() { go("custom"); }
 
 function renderCustom() {
+  if (!customMultiPhoto() && customFiles.length > 1) {
+    customPreviews.slice(1).forEach(src => URL.revokeObjectURL(src));
+    customFiles = customFiles.slice(0, 1);
+    customPreviews = customPreviews.slice(0, 1);
+  }
   const improveOn = String(state.settings.custom_prompt_improve_enabled ?? "1") !== "0";
   const bal = state.balance ? fa(state.balance.coins) + " سکه" : "—";
   view.innerHTML = `${header()}
     <div class="sec"><b>✦ عکس سفارشی</b></div>
-    <p class="sub">پرامپتت را بنویس و عکس دلخواهت را بساز. عکس اختیاری است و تا ۴ عکس می‌توانی بدهی؛ اگر عکس بدهی، همان عکس‌ها با پرامپت تو ویرایش می‌شوند.</p>
+    <p class="sub">${customMultiPhoto() ? "پرامپتت را بنویس و عکس دلخواهت را بساز. عکس اختیاری است و تا ۴ عکس می‌توانی بدهی؛ اگر عکس بدهی، همان عکس‌ها با پرامپت تو ویرایش می‌شوند." : "پرامپتت را بنویس و عکس دلخواهت را بساز. عکس اختیاری است و یک عکس می‌توانی بدهی؛ اگر عکس بدهی، همان عکس با پرامپت تو ویرایش می‌شود."}</p>
     <button class="selfie" onclick="pickPhoto('custom')">
       <div class="avatar">${customPreviews.length ? `<img src="${customPreviews[0]}" alt="">` :
         `<svg width="30" height="30" viewBox="0 0 24 24" fill="#fff"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-6.5 8-6.5s8 2.5 8 6.5z"/></svg>`}</div>
-      <div><b>عکس‌های شما (اختیاری)</b><small>${customFiles.length ? fa(customFiles.length) + " عکس انتخاب شده" : "بدون عکس هم می‌شود ساخت"}</small></div>
-      <span class="change">${customFiles.length >= 4 ? "۴ عکس کامل" : customFiles.length ? "افزودن عکس" : "انتخاب عکس"}</span>
+      <div><b>${customMultiPhoto() ? "عکس‌های شما (اختیاری)" : "عکس شما (اختیاری)"}</b><small>${customFiles.length ? (customMultiPhoto() ? fa(customFiles.length) + " عکس انتخاب شده" : "یک عکس انتخاب شده") : "بدون عکس هم می‌شود ساخت"}</small></div>
+      <span class="change">${customMultiPhoto() && customFiles.length >= 4 ? "۴ عکس کامل" : customFiles.length ? (customMultiPhoto() ? "افزودن عکس" : "تغییر عکس") : "انتخاب عکس"}</span>
     </button>
     ${customFiles.length ? `<div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap">${customPreviews.map((src, i) => `<span style="position:relative;display:inline-block"><img src="${src}" alt="" style="width:64px;height:64px;object-fit:cover;border-radius:14px"><button class="linkbtn" style="position:absolute;top:-8px;inset-inline-end:-4px;margin:0;background:#fff;border-radius:50%;width:22px;height:22px;line-height:1" onclick="removeCustomPhoto(${i})" aria-label="حذف عکس">×</button></span>`).join("")}</div>
     <button class="linkbtn" onclick="clearCustomPhoto()">حذف همه عکس‌های انتخاب‌شده</button>` : ""}
@@ -967,7 +999,7 @@ async function startCustom() {
   const btn = $("#custom-go"); btn.disabled = true; btn.textContent = "در حال شروع…";
   try {
     const inputUrls = [];
-    for (const file of customFiles.slice(0, 4)) {
+    for (const file of customFiles.slice(0, customMaxPhotos())) {
       const fd = new FormData(); fd.append("file", file);
       const up = await api("/uploads", { method: "POST", body: fd });
       inputUrls.push(up.url);

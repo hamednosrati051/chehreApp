@@ -103,7 +103,7 @@ import retrofit2.HttpException
 /** سقف طول پرامپت (کاراکتر) — مثل سرور؛ سرور هم همین سقف را اعمال می‌کند. */
 private const val CUSTOM_PROMPT_MAX_CHARS = 500
 
-/** v25: حداکثر عکس ورودی فقط در «عکس سفارشی» (دنیاها همچنان ۱ عکس). */
+/** v25: حداکثر عکس ورودی در «عکس سفارشی» و دنیاها. */
 private const val CUSTOM_MAX_INPUT_PHOTOS = 4
 
 /** قیمت بخش سفارشی (سکه) — آینه‌ی کلید سرور custom_prompt_coins
@@ -167,8 +167,12 @@ fun CustomPromptScreen(
     val context = LocalContext.current
     var prompt by remember { mutableStateOf("") }
     var inlineError by remember { mutableStateOf<String?>(null) }
-    // v25: تا ۴ عکس ورودی (فقط همین بخش؛ دنیاها همچنان یک عکس).
+    // v25: تا ۴ عکس ورودی (دنیاها هم همین سقف را دارند).
     var picked by remember { mutableStateOf<List<Uri>>(emptyList()) }
+    // v25: تنظیم ادمین چندعکسی عکس سفارشی؛ خاموش یعنی فقط یک عکس.
+    // پیش‌فرض فعال است و با تنظیمات عمومی تازه می‌شود.
+    var multiPhotoEnabled by remember { mutableStateOf(true) }
+    val maxPhotos = if (multiPhotoEnabled) CUSTOM_MAX_INPUT_PHOTOS else 1
     var cameraUri by remember { mutableStateOf<Uri?>(null) }
     var history by remember { mutableStateOf<List<String>>(emptyList()) }
     var balance by remember { mutableStateOf<Balance?>(null) }
@@ -219,9 +223,9 @@ fun CustomPromptScreen(
         ActivityResultContracts.GetMultipleContents(),
     ) { uris ->
         if (uris.isNotEmpty()) {
-            val room = CUSTOM_MAX_INPUT_PHOTOS - picked.size
+            val room = maxPhotos - picked.size
             val fresh = uris.filter { it !in picked }
-            picked = (picked + fresh).take(CUSTOM_MAX_INPUT_PHOTOS)
+            picked = (picked + fresh).take(maxPhotos)
             if (fresh.size > room) {
                 notice = "حداکثر ۴ عکس می‌تونی انتخاب کنی؛ اضافه‌ها برداشته نشد"
             } else {
@@ -230,13 +234,26 @@ fun CustomPromptScreen(
         }
         showPicker = false
     }
+    val singleGalleryLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent(),
+    ) { uri ->
+        if (uri != null) {
+            picked = listOf(uri)
+            notice = null
+        }
+        showPicker = false
+    }
     val cameraLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.TakePicture(),
     ) { ok ->
         if (ok) {
             cameraUri?.let { uri ->
-                if (picked.size < CUSTOM_MAX_INPUT_PHOTOS && uri !in picked) {
-                    picked = picked + uri
+                if (multiPhotoEnabled) {
+                    if (picked.size < maxPhotos && uri !in picked) {
+                        picked = picked + uri
+                    }
+                } else {
+                    picked = listOf(uri)
                 }
             }
         }
@@ -293,10 +310,13 @@ fun CustomPromptScreen(
     // خواندن یعنی دکمه نشان داده نمی‌شود (fail-closed برای این دکمه).
     fun refreshImproveEnabled() {
         scope.launch {
-            improveEnabled = try {
-                Api.service.publicSettings().custom_prompt_improve_enabled == "1"
+            try {
+                val settings = Api.service.publicSettings()
+                improveEnabled = settings.custom_prompt_improve_enabled == "1"
+                multiPhotoEnabled = settings.custom_multi_photo_enabled != "0"
+                if (!multiPhotoEnabled) picked = picked.take(1)
             } catch (_: Exception) {
-                false
+                improveEnabled = false
             }
         }
     }
@@ -480,13 +500,17 @@ fun CustomPromptScreen(
                 fontSize = 22.sp,
             )
             Text(
-                "پرامپتت رو بنویس؛ می‌تونی تا ۴ عکس بدی تا بر اساس همونا بسازه یا ویرایش کنه، اگه عکس ندی از صفر می‌سازه.",
+                if (multiPhotoEnabled) {
+                    "پرامپتت رو بنویس؛ می‌تونی تا ۴ عکس بدی تا بر اساس همونا بسازه یا ویرایش کنه، اگه عکس ندی از صفر می‌سازه."
+                } else {
+                    "پرامپتت رو بنویس؛ می‌تونی یک عکس بدی تا بر اساس همون بسازه یا ویرایش کنه، اگه عکس ندی از صفر می‌سازه."
+                },
                 fontSize = 13.sp,
                 color = themed(Color.Gray, Color(0xFFAAB4C4)),
             )
             // v25: باکس انتخاب عکس (اختیاری) — تا ۴ عکس فقط در همین
             // بخش؛ پیش‌نمایش هر عکس با دکمه‌ی حذف خودش و امکان افزودن
-            // عکس دیگر تا سقف ۴. دنیاها همچنان یک عکس ورودی دارند.
+            // عکس دیگر تا سقف ۴.
             if (picked.isEmpty()) {
                 Box(
                     modifier = Modifier
@@ -504,7 +528,11 @@ fun CustomPromptScreen(
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            "تا ۴ عکس می‌تونی انتخاب کنی",
+                            if (multiPhotoEnabled) {
+                                "تا ۴ عکس می‌تونی انتخاب کنی"
+                            } else {
+                                "یک عکس می‌تونی انتخاب کنی"
+                            },
                             fontSize = 12.sp,
                             color = themed(Color.Gray, Color(0xFFAAB4C4)),
                         )
@@ -513,7 +541,11 @@ fun CustomPromptScreen(
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "${toPersianDigits(picked.size)} از ${toPersianDigits(CUSTOM_MAX_INPUT_PHOTOS)} عکس انتخاب شده",
+                        if (multiPhotoEnabled) {
+                            "${toPersianDigits(picked.size)} از ${toPersianDigits(maxPhotos)} عکس انتخاب شده"
+                        } else {
+                            "یک عکس انتخاب شده"
+                        },
                         fontSize = 13.sp,
                         color = themed(Color.Gray, Color(0xFFAAB4C4)),
                     )
@@ -554,16 +586,20 @@ fun CustomPromptScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        if (picked.size < CUSTOM_MAX_INPUT_PHOTOS) {
+                        if (multiPhotoEnabled && picked.size < maxPhotos) {
                             TextButton(onClick = { showPicker = true }) {
                                 Text("+ افزودن عکس دیگر (تا ۴ عکس)")
                             }
-                        } else {
+                        } else if (multiPhotoEnabled) {
                             Text(
                                 "حداکثر ۴ عکس انتخاب شده",
                                 fontSize = 13.sp,
                                 color = themed(Color.Gray, Color(0xFFAAB4C4)),
                             )
+                        } else {
+                            TextButton(onClick = { showPicker = true }) {
+                                Text("تغییر عکس")
+                            }
                         }
                         Spacer(modifier = Modifier.weight(1f))
                         TextButton(onClick = { picked = emptyList() }) {
@@ -867,7 +903,11 @@ fun CustomPromptScreen(
                 modifier = Modifier.fillMaxWidth().padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Text("انتخاب عکس (تا ۴ عکس)", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                Text(
+                    if (multiPhotoEnabled) "انتخاب عکس (تا ۴ عکس)" else "انتخاب عکس",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 18.sp,
+                )
                 Spacer(modifier = Modifier.height(20.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(32.dp)) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -875,7 +915,13 @@ fun CustomPromptScreen(
                             modifier = Modifier
                                 .size(72.dp)
                                 .background(Color(0xFFE8EEFF), CircleShape)
-                                .clickable { galleryLauncher.launch("image/*") },
+                                .clickable {
+                                    if (multiPhotoEnabled) {
+                                        galleryLauncher.launch("image/*")
+                                    } else {
+                                        singleGalleryLauncher.launch("image/*")
+                                    }
+                                },
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(

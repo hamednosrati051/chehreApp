@@ -97,7 +97,14 @@ data class BazaarLoginRequest(
 )
 data class BazaarLinkRequest(val account_id: String, val store: String? = null)
 data class BazaarLinkResponse(val ok: Boolean)
-data class AppConfig(val min_app_version_code: Int = 0, val min_app_version_code_myket: Int = 0, val custom_prompt_coins: Int = 10)
+data class AppConfig(
+    val min_app_version_code: Int = 0,
+    val min_app_version_code_myket: Int = 0,
+    val custom_prompt_coins: Int = 10,
+    // v25: چندعکسی دنیاها/عکس سفارشی؛ نبودن فیلد یعنی روشن.
+    val world_multi_photo_enabled: Boolean = true,
+    val custom_multi_photo_enabled: Boolean = true,
+)
 // v24: auth/me موجودی، اعتبار عکس رایگان و وضعیت پاکت هدیه را هم
 // می‌دهد؛ فیلدهای جدید nullable‌اند تا پاسخ قدیمی هم پارس شود.
 data class MeResponse(
@@ -152,10 +159,12 @@ data class GenerationRequest(
     val kind: String,
     val world_id: Long? = null,
     val input_url: String? = null,
+    // v25: دنیاها هم تا ۴ عکس ورودی؛ input_url همان اولی است.
+    val input_urls: List<String>? = null,
 )
 // v20: «عکس سفارشی» — پرامپت کاربر + عکس اختیاری (input_url)؛
  // پاسخ همان GenerationCreated است.
-// v25: تا ۴ عکس ورودی فقط در عکس سفارشی — input_urls همه‌ی عکس‌ها و
+// v25: تا ۴ عکس ورودی در عکس سفارشی و دنیاها — input_urls همه‌ی عکس‌ها و
 // input_url همان اولی است (سازگاری با بک‌اند/پاسخ قدیمی). بدون عکس
 // هر دو null می‌مانند و Gson اصلاً نمی‌فرستدشان (رفتار قدیمی).
 data class CustomGenerationRequest(
@@ -418,6 +427,10 @@ data class PublicSettings(
     // v23: «بهبود پرامپت» در عکس سفارشی — فقط «1» یعنی دکمه نشان
     // داده شود؛ «0» یا نبودن کلید یعنی دکمه اصلاً نیست.
     val custom_prompt_improve_enabled: String? = null,
+    // v25: چندعکسی دنیاها/عکس سفارشی؛ فقط «0» یعنی خاموش و
+    // سقف یک عکس، نبودن کلید یعنی روشن.
+    val world_multi_photo_enabled: String? = null,
+    val custom_multi_photo_enabled: String? = null,
     // v24: نگهداری تصاویر + پاکت هدیه — فیلدهای رشته‌ای تنظیمات
     // («1»/«0» و عدد به‌صورت رشته)؛ null یعنی کلید در پاسخ نیست.
     val retention_paid_enabled: String? = null,
@@ -514,11 +527,12 @@ interface ApiService {
     suspend fun myCustomPrompts(): List<String>
 
     // v18 (1): ساخت تک‌مرحله‌ای — آپلود + ساخت در یک تماس؛
-    // world_id فیلد فرم است، file فایل عکس.
+    // world_id فیلد فرم است، file فایل عکس. v25: تا ۴ بخش file
+    // برای دنیاها؛ تک‌فایل دقیقاً همان قرارداد قبلی است.
     @Multipart
     @POST("generations/with_image")
     suspend fun createGenerationWithImage(
-        @Part file: MultipartBody.Part,
+        @Part files: List<MultipartBody.Part>,
         @Part("world_id") worldId: RequestBody,
     ): GenerationCreated
 
@@ -779,15 +793,28 @@ object Api {
     suspend fun createGenerationWithImage(
         file: java.io.File,
         worldId: Long,
+    ): GenerationCreated = createGenerationWithImages(listOf(file), worldId)
+
+    /** v25: ساخت دنیای چندعکسی در همان تماس تک‌مرحله‌ای؛ حداکثر
+     *  ۴ فایل، هر کدام با نام بخش file. سقف حجم هر فایل مثل قبل. */
+    suspend fun createGenerationWithImages(
+        files: List<java.io.File>,
+        worldId: Long,
     ): GenerationCreated {
-        if (file.length() > UPLOAD_MAX_BYTES) throw RuntimeException("upload_too_big")
-        val part = MultipartBody.Part.createFormData(
-            "file",
-            file.name,
-            file.asRequestBody("application/octet-stream".toMediaType()),
-        )
+        require(files.isNotEmpty()) { "at least one image required" }
+        require(files.size <= 4) { "at most four images" }
+        if (files.any { it.length() > UPLOAD_MAX_BYTES }) {
+            throw RuntimeException("upload_too_big")
+        }
+        val parts = files.map { file ->
+            MultipartBody.Part.createFormData(
+                "file",
+                file.name,
+                file.asRequestBody("application/octet-stream".toMediaType()),
+            )
+        }
         val wid = worldId.toString().toRequestBody("text/plain".toMediaType())
-        return service.createGenerationWithImage(part, wid)
+        return service.createGenerationWithImage(parts, wid)
     }
 }
 

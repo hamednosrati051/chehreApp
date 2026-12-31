@@ -165,6 +165,31 @@ def _entry_gift_enabled():
     return str(row.value).strip().lower() not in ("0", "false", "no", "off")
 
 
+MAX_INPUT_PHOTOS = 4
+
+
+def _multi_photo_enabled(setting_key):
+    """چندعکسی (نسخه‌ی ۲۵) روشن است؟ دو کلید جدا برای دنیاها و
+    «عکس سفارشی»؛ نبودن کلید یعنی روشن (رفتار تازه‌ی نسخه‌ی ۲۵)،
+    فقط مقدار صریح غیر از «1» آن را خاموش می‌کند و سقف یک عکس می‌شود."""
+    row = AppSetting.query.get(setting_key)
+    if row is None:
+        return True
+    return str(row.value).strip() == "1"
+
+
+def _world_multi_photo_enabled():
+    return _multi_photo_enabled("world_multi_photo_enabled")
+
+
+def _custom_multi_photo_enabled():
+    return _multi_photo_enabled("custom_multi_photo_enabled")
+
+
+def _max_input_photos(multi_enabled):
+    return MAX_INPUT_PHOTOS if multi_enabled else 1
+
+
 # نسخه‌ی ۲۴: پیش‌فرض امن تنظیمات تازه. نبودن کلید در app_settings
 # یعنی همین‌ها: حذف پولی خاموش/صفر روز، حذف رایگان روشن با ۶ ساعت
 # (حالت فعلی)، پاکت هدیه خاموش و بدون سکه/متن ثابت.
@@ -1380,6 +1405,7 @@ def create_generation():
     if kind not in ("image", "voice"):
         return jsonify({"error": "kind must be image or voice"}), 400
     world = singer = model = None
+    input_urls = []
     if kind == "image":
         world = AppWorld.query.get(body.get("world_id"))
         if not world or not world.is_active:
@@ -1391,7 +1417,15 @@ def create_generation():
              else None),
         ):
             return jsonify({"error": "این دنیا در برنامک ایتا در دسترس نیست."}), 403
-        if not body.get("input_url"):
+        # نسخه‌ی ۲۵ (بازسازی): دنیاها هم تا ۴ عکس ورودی می‌گیرند.
+        # input_url قدیمی همچنان یک عکس است و input_urls قرارداد تازه؛
+        # هر دو با هم بیایند input_urls ملاک است. خطا پیش از رزرو است.
+        input_urls, input_error = _parse_input_urls(
+            body, _max_input_photos(_world_multi_photo_enabled())
+        )
+        if input_error:
+            return jsonify({"error": input_error}), 400
+        if not input_urls:
             return jsonify({"error": "input_url required"}), 400
         # مدل اصلی (پولی‌ها): نقش مدل از تنظیمات، وگرنه همان یک مدل
         # ویرایش فعال (تصمیم مالک، 2026-10-27)؛ دنیا مدل خودش را ندارد.
@@ -1418,7 +1452,9 @@ def create_generation():
         world_id=world.id if world else None,
         singer_id=singer.id if singer else None,
         model_id=model.id,
-        input_url=body.get("input_url"),
+        input_url=input_urls[0] if input_urls else body.get("input_url"),
+        # فقط چندعکسی ستون JSON را پر می‌کند؛ تک‌عکس مثل قبل NULL.
+        input_urls_json=input_urls if len(input_urls) > 1 else None,
         coin_cost=cost,
     )
     db.session.add(gen)
@@ -1495,9 +1531,18 @@ def create_generation_with_image():
     فایلِ تازه‌ذخیره‌شده را در همین درخواست پاک می‌کند + رزرو
     برمی‌گردد + ردیف حذف می‌شود. هیچ نوع خطای تازه‌ای به کاربر
     نشان داده نمی‌شود (همان 400/402/404/409 قبلی + 500 داخلی).
+
+    نسخه‌ی ۲۵ (بازسازی): تا ۴ فایل با نام file (یا image برای
+    سازگاری) در یک درخواست؛ تک‌فایل اپ/وب قبلی دقیقاً مثل قبل.
+    همه‌ی فایل‌ها پیش از رزرو اعتبارسنجی می‌شوند و خطای ذخیره‌ی
+    هر کدام، فایل‌های تازه‌ی همین درخواست را پاک و رزرو را برمی‌گرداند.
     """
-    f = request.files.get("file") or request.files.get("image")
-    if not f or not f.filename:
+    uploaded_files = [
+        f for f in (
+            request.files.getlist("file") + request.files.getlist("image")
+        ) if f and f.filename
+    ]
+    if not uploaded_files:
         return jsonify({"error": "file required"}), 400
     try:
         world_id = int(request.form.get("world_id") or 0)
@@ -1513,37 +1558,51 @@ def create_generation_with_image():
          else None),
     ):
         return jsonify({"error": "این دنیا در برنامک ایتا در دسترس نیست."}), 403
+    max_photos = _max_input_photos(_world_multi_photo_enabled())
+    if len(uploaded_files) > max_photos:
+        return jsonify({
+            "error": (
+                "فقط یک عکس می‌توانی بدهی."
+                if max_photos == 1
+                else "حداکثر ۴ عکس می‌توانی بدهی."
+            )
+        }), 400
     from .services import storage as storage_svc
 
-    raw = f.read()
-    if len(raw) > MAX_UPLOAD_BYTES:
-        return jsonify({"error": "file too large"}), 400
-    filename = f.filename or "upload.bin"
-    if _is_heif(raw):
-        # همان تبدیل /uploads (آیفون HEIC می‌فرستد).
-        try:
-            import io as _io
+    prepared_files = []
+    for f in uploaded_files:
+        raw = f.read()
+        if len(raw) > MAX_UPLOAD_BYTES:
+            return jsonify({"error": "file too large"}), 400
+        filename = f.filename or "upload.bin"
+        if _is_heif(raw):
+            # همان تبدیل /uploads (آیفون HEIC می‌فرستد).
+            try:
+                import io as _io
 
-            from PIL import Image, ImageOps
-            import pillow_heif
+                from PIL import Image, ImageOps
+                import pillow_heif
 
-            pillow_heif.register_heif_opener()
-            img = ImageOps.exif_transpose(Image.open(_io.BytesIO(raw))).convert("RGB")
-            buf = _io.BytesIO()
-            img.save(buf, format="JPEG", quality=90)
-            raw = buf.getvalue()
-            filename = os.path.splitext(filename)[0] + ".jpg"
-        except Exception:
-            return jsonify({"error": "heic conversion failed"}), 400
-    # عکس ناقص/خراب همین‌جا، پیش از ساخت ردیف و رزرو سکه، یا سالم
-    # شود یا رد شود (نسل‌های truncated ورکر: ۵۸ مورد تا ۲۰۲۶-۱۲-۲۶).
-    validated = _validate_or_repair_image(raw, filename)
-    if validated is None:
-        return jsonify({"error": CORRUPT_IMAGE_ERROR}), 400
-    raw, filename = validated
-    # عکس کجِ برچسب‌دار (EXIF Orientation) همین‌جا صاف شود تا مدل
-    # ورودی کج نگیرد؛ بقیه دست‌نخورده عبور می‌کنند.
-    raw, filename = _normalize_orientation(raw, filename)
+                pillow_heif.register_heif_opener()
+                img = ImageOps.exif_transpose(
+                    Image.open(_io.BytesIO(raw))
+                ).convert("RGB")
+                buf = _io.BytesIO()
+                img.save(buf, format="JPEG", quality=90)
+                raw = buf.getvalue()
+                filename = os.path.splitext(filename)[0] + ".jpg"
+            except Exception:
+                return jsonify({"error": "heic conversion failed"}), 400
+        # عکس ناقص/خراب همین‌جا، پیش از ساخت ردیف و رزرو سکه، یا سالم
+        # شود یا رد شود (نسل‌های truncated ورکر: ۵۸ مورد تا ۲۰۲۶-۱۲-۲۶).
+        validated = _validate_or_repair_image(raw, filename)
+        if validated is None:
+            return jsonify({"error": CORRUPT_IMAGE_ERROR}), 400
+        raw, filename = validated
+        # عکس کجِ برچسب‌دار (EXIF Orientation) همین‌جا صاف شود تا مدل
+        # ورودی کج نگیرد؛ بقیه دست‌نخورده عبور می‌کنند.
+        raw, filename = _normalize_orientation(raw, filename)
+        prepared_files.append((raw, filename))
     model = _main_image_model()
     if not model or not model.is_active:
         return jsonify({"error": "model not active"}), 409
@@ -1583,20 +1642,32 @@ def create_generation_with_image():
         db.session.rollback()
         _refund_and_drop_generation(gen, reserved=True)
         return jsonify({"error": "failed to create generation"}), 500
+    stored_urls = []
     try:
-        input_url = storage_svc.upload_bytes(raw, filename)
+        for raw, filename in prepared_files:
+            stored_urls.append(storage_svc.upload_bytes(raw, filename))
     except Exception:
         db.session.rollback()
+        for stored_url in stored_urls:
+            try:
+                storage_svc.delete_url(stored_url)
+            except Exception:
+                pass
         _refund_and_drop_generation(gen, reserved=True)
         return jsonify({"error": "failed to store image"}), 500
-    gen.input_url = input_url
+    gen.input_url = stored_urls[0]
+    gen.input_urls_json = stored_urls if len(stored_urls) > 1 else None
     try:
         db.session.commit()
     except Exception:
         # خطای DB بعد از store: فایلِ تازه‌ذخیره‌شده در همین
         # درخواست پاک می‌شود تا یتیم نماند؛ رزرو هم برمی‌گردد.
         db.session.rollback()
-        storage_svc.delete_url(input_url)
+        for stored_url in stored_urls:
+            try:
+                storage_svc.delete_url(stored_url)
+            except Exception:
+                pass
         _refund_and_drop_generation(gen, reserved=True)
         return jsonify({"error": "failed to create generation"}), 500
     from .worker import celery_app, queue_for_source
@@ -1609,16 +1680,17 @@ def create_generation_with_image():
     return jsonify({"id": gen.id, "status": gen.status}), 201
 
 
-CUSTOM_MAX_INPUT_PHOTOS = 4
+MAX_INPUT_PHOTOS = 4
+CUSTOM_MAX_INPUT_PHOTOS = MAX_INPUT_PHOTOS
 
 
-def _parse_custom_input_urls(body):
-    """عکس‌های ورودی «عکس سفارشی» (نسخه‌ی ۲۵): تا ۴ عکس.
+def _parse_input_urls(body, max_photos=MAX_INPUT_PHOTOS):
+    """عکس‌های ورودی (نسخه‌ی ۲۵): دنیاها و «عکس سفارشی» تا ۴ عکس.
 
     قرارداد تازه input_urls (فهرست) است؛ input_url قدیمی (اپ/وب
     قبلی) همچنان یک عکس حساب می‌شود. هر دو با هم بیایند، input_urls
     ملاک است. خروجی (فهرست، خطا) است؛ خطا یعنی درخواست رد شود و
-    هیچ رزروی انجام نشود. دنیاها این مسیر را ندارند و تک‌عکس‌اند.
+    هیچ رزروی انجام نشود.
     """
     raw = (body or {}).get("input_urls")
     if raw is None:
@@ -1634,9 +1706,17 @@ def _parse_custom_input_urls(body):
             return None, "عکس‌های ورودی درست نیستند."
         if item not in urls:
             urls.append(item)
-    if len(urls) > CUSTOM_MAX_INPUT_PHOTOS:
-        return None, "حداکثر ۴ عکس می‌توانی بدهی."
+    if len(urls) > max_photos:
+        return None, (
+            "فقط یک عکس می‌توانی بدهی."
+            if max_photos == 1
+            else "حداکثر ۴ عکس می‌توانی بدهی."
+        )
     return urls, None
+
+
+# نام قدیمی برای سازگاری داخلی؛ همان قرارداد چندعکسی است.
+_parse_custom_input_urls = _parse_input_urls
 
 
 def _generation_input_urls(gen):
@@ -1671,7 +1751,9 @@ def create_custom_generation():
         return jsonify(
             {"error": "پرامپتت یه کلمه غیرمجاز داره؛ عوضش کن و دوباره بزن."}
         ), 422
-    input_urls, input_error = _parse_custom_input_urls(body)
+    input_urls, input_error = _parse_custom_input_urls(
+        body, _max_input_photos(_custom_multi_photo_enabled())
+    )
     if input_error:
         return jsonify({"error": input_error}), 400
     model = _main_image_model()
@@ -2635,7 +2717,7 @@ def public_gallery():
 # ---------------- world detail ----------------
 
 
-PUBLIC_SETTINGS = ("about_us", "support_info", "bug_report_info", "bazaar_url", "myket_url", "rules_privacy", "entry_gift_enabled", "promo_modal_title", "promo_modal_body", "promo_modal_show_number", "promo_modal_enabled", "myket_bazaar_login_disabled", "myket_sms_login_disabled", "slot1_ad1_enabled", "slot1_ad1_title", "slot1_ad1_body", "slot1_ad1_bazaar_url", "slot1_ad1_site_url", "slot1_ad1_icon_url", "slot1_ad1_enabled_myket", "slot1_ad2_enabled", "slot1_ad2_title", "slot1_ad2_body", "slot1_ad2_bazaar_url", "slot1_ad2_site_url", "slot1_ad2_icon_url", "slot1_ad2_enabled_myket", "slot2_enabled", "slot2_enabled_myket", "slot2_adivery_app_id", "slot2_adivery_placement_id", "custom_prompt_improve_enabled", "retention_paid_enabled", "retention_paid_days", "retention_free_enabled", "retention_free_hours", "welcome_packet_enabled", "welcome_packet_coins", "welcome_packet_text", "promo_items_after_trend", "adivery_after_trend", "eitaa_discount_enabled")
+PUBLIC_SETTINGS = ("about_us", "support_info", "bug_report_info", "bazaar_url", "myket_url", "rules_privacy", "entry_gift_enabled", "promo_modal_title", "promo_modal_body", "promo_modal_show_number", "promo_modal_enabled", "myket_bazaar_login_disabled", "myket_sms_login_disabled", "slot1_ad1_enabled", "slot1_ad1_title", "slot1_ad1_body", "slot1_ad1_bazaar_url", "slot1_ad1_site_url", "slot1_ad1_icon_url", "slot1_ad1_enabled_myket", "slot1_ad2_enabled", "slot1_ad2_title", "slot1_ad2_body", "slot1_ad2_bazaar_url", "slot1_ad2_site_url", "slot1_ad2_icon_url", "slot1_ad2_enabled_myket", "slot2_enabled", "slot2_enabled_myket", "slot2_adivery_app_id", "slot2_adivery_placement_id", "custom_prompt_improve_enabled", "world_multi_photo_enabled", "custom_multi_photo_enabled", "retention_paid_enabled", "retention_paid_days", "retention_free_enabled", "retention_free_hours", "welcome_packet_enabled", "welcome_packet_coins", "welcome_packet_text", "promo_items_after_trend", "adivery_after_trend", "eitaa_discount_enabled")
 
 # پیش‌فرض‌های اسلات‌های تبلیغاتی خانه (v19، item 6): وقتی ادمین هنوز
 # چیزی ذخیره نکرده، اپ همین‌ها را می‌بیند — تبلیغ اول نورا روشن است،
@@ -2663,6 +2745,10 @@ AD_SLOT_DEFAULTS = {
     # v23: «بهبود پرامپت» پیش‌فرض روشن است تا اپ دکمه را نشان دهد؛
     # ادمین با ذخیره‌ی «0» خاموشش می‌کند.
     "custom_prompt_improve_enabled": "1",
+    # v25: چندعکسی دنیاها و عکس سفارشی پیش‌فرض روشن؛ ادمین با
+    # ذخیره‌ی «0» هر کدام را جدا خاموش می‌کند (سقف یک عکس).
+    "world_multi_photo_enabled": "1",
+    "custom_multi_photo_enabled": "1",
 }
 
 
@@ -2692,6 +2778,8 @@ def app_config():
         "min_app_version_code": _min_version("min_app_version_code"),
         "min_app_version_code_myket": _min_version("min_app_version_code_myket"),
         "custom_prompt_coins": _custom_prompt_coins(),
+        "world_multi_photo_enabled": _world_multi_photo_enabled(),
+        "custom_multi_photo_enabled": _custom_multi_photo_enabled(),
     })
 
 

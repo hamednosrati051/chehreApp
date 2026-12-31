@@ -92,12 +92,15 @@ import retrofit2.HttpException
 
 /** سلفی انتخاب‌شده را به فایل واقعی در کش تبدیل می‌کند تا آپلود شود. */
 private fun uriToFile(context: Context, uri: Uri): File {
-    val out = File(context.cacheDir, "selfie_${System.currentTimeMillis()}.jpg")
+    val out = File(context.cacheDir, "selfie_${System.nanoTime()}.jpg")
     context.contentResolver.openInputStream(uri)?.use { input ->
         out.outputStream().use { output -> input.copyTo(output) }
     }
     return out
 }
+
+/** v25: حداکثر عکس ورودی در دنیاها (مثل عکس سفارشی). */
+private const val WORLD_MAX_INPUT_PHOTOS = 4
 
 /** عدد را با ارقام فارسی برمی‌گرداند (مثلاً 10 ← «۱۰»)؛ چیپ قیمت
  *  دکمه‌ی ساخت ایموجی ندارد چون رندر ایموجی در گوشی‌ها یکسان نیست. */
@@ -160,6 +163,65 @@ private fun lastPhotoUri(context: Context): Uri? {
     }
 }
 
+/** v25: بندانگشتی عکس‌های ورودی دنیا (تا ۴ عکس) با حذف هر عکس و
+ *  افزودن عکس دیگر تا سقف؛ حذف فقط انتخاب همین صفحه است و هیچ
+ *  فایل ذخیره‌شده‌ای پاک نمی‌شود. */
+@Composable
+private fun PickedWorldPhotos(
+    picked: List<Uri>,
+    maxPhotos: Int,
+    onRemove: (Uri) -> Unit,
+    onAdd: () -> Unit,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        picked.forEach { uri ->
+            Box {
+                AsyncImage(
+                    model = uri,
+                    contentDescription = null,
+                    modifier = Modifier.size(56.dp).clip(RoundedCornerShape(20.dp)),
+                    contentScale = ContentScale.Crop,
+                )
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .size(20.dp)
+                        .background(Color.Black.copy(alpha = 0.65f), CircleShape)
+                        .clickable { onRemove(uri) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.Rounded.Close,
+                        contentDescription = "حذف عکس",
+                        tint = Color.White,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+            }
+        }
+        TextButton(onClick = onAdd) {
+            Text(
+                if (maxPhotos > 1 && picked.size < maxPhotos) "افزودن عکس" else "تغییر عکس",
+                color = Color.White,
+            )
+        }
+        Spacer(modifier = Modifier.weight(1f))
+        Text(
+            if (maxPhotos > 1) {
+                "${toPersianDigits(picked.size)} از ${toPersianDigits(maxPhotos)} عکس"
+            } else {
+                "یک عکس"
+            },
+            color = Color.White,
+            fontSize = 13.sp,
+        )
+    }
+}
+
 /** صفحه‌ی ساخت دنیا (مثل رقیب): نمونه‌ی تمام‌صفحه + قلب و نام دنیا بالا،
  *  پایین: بندانگشتی عکس کاربر + «تغییر تصویر» + «ساخت تصویر» با قیمت سکه. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -173,7 +235,12 @@ fun CreateImageScreen(
     val context = LocalContext.current
     var world by remember { mutableStateOf<World?>(null) }
     var balance by remember { mutableStateOf<Balance?>(null) }
-    var picked by remember { mutableStateOf<Uri?>(null) }
+    // v25: دنیاها تا ۴ عکس ورودی؛ عکس آخری پیش‌فرض اولین عکس است.
+    var picked by remember { mutableStateOf<List<Uri>>(emptyList()) }
+    // v25: تنظیم ادمین چندعکسی دنیاها؛ خاموش یعنی فقط یک عکس.
+    // پیش‌فرض روشن است و با خواندن تنظیمات عمومی تازه می‌شود.
+    var multiPhotoEnabled by remember { mutableStateOf(true) }
+    val maxPhotos = if (multiPhotoEnabled) WORLD_MAX_INPUT_PHOTOS else 1
     var cameraUri by remember { mutableStateOf<Uri?>(null) }
     var jobId by remember { mutableStateOf<Long?>(null) }
     var status by remember { mutableStateOf("idle") }
@@ -207,12 +274,32 @@ fun CreateImageScreen(
     val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
+    // v25: انتخاب چندتایی از گالری؛ عکس‌های تازه به انتخاب فعلی
+    // اضافه می‌شوند و سقف ۴ عکس همین‌جا اعمال می‌شود.
     val galleryLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetMultipleContents(),
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            val room = maxPhotos - picked.size
+            val fresh = uris.filter { it !in picked }
+            picked = (picked + fresh).take(maxPhotos)
+            fresh.firstOrNull()?.let { saveLastPhoto(context, it) }
+            notice = if (fresh.size > room) {
+                "حداکثر ۴ عکس می‌تونی انتخاب کنی؛ اضافه‌ها برداشته نشد"
+            } else {
+                null
+            }
+        }
+        showPicker = false
+    }
+    // چندعکسی خاموش: انتخاب گالری تک‌عکسی است و جای عکس قبلی می‌نشیند.
+    val singleGalleryLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent(),
     ) { uri ->
         if (uri != null) {
-            picked = uri
+            picked = listOf(uri)
             saveLastPhoto(context, uri)
+            notice = null
         }
         showPicker = false
     }
@@ -220,8 +307,19 @@ fun CreateImageScreen(
         ActivityResultContracts.TakePicture(),
     ) { ok ->
         if (ok) {
-            picked = cameraUri
-            cameraUri?.let { saveLastPhoto(context, it) }
+            cameraUri?.let { uri ->
+                if (multiPhotoEnabled) {
+                    if (picked.size < maxPhotos && uri !in picked) {
+                        picked = picked + uri
+                        saveLastPhoto(context, uri)
+                        notice = null
+                    }
+                } else {
+                    picked = listOf(uri)
+                    saveLastPhoto(context, uri)
+                    notice = null
+                }
+            }
         }
         showPicker = false
     }
@@ -249,8 +347,14 @@ fun CreateImageScreen(
     LaunchedEffect(worldId) {
         // عکس آخری ذخیره‌شده (از دنیای قبلی) را پیش‌فرض بگذار؛
         // دکمه‌ی X فقط همین صفحه را خالی می‌کند و فایل را پاک نمی‌کند.
-        if (picked == null) {
-            lastPhotoUri(context)?.let { picked = it }
+        if (picked.isEmpty()) {
+            lastPhotoUri(context)?.let { picked = listOf(it) }
+        }
+        try {
+            multiPhotoEnabled =
+                Api.service.publicSettings().world_multi_photo_enabled != "0"
+            if (!multiPhotoEnabled) picked = picked.take(1)
+        } catch (_: Exception) {
         }
         try {
             world = Api.service.world(worldId)
@@ -321,7 +425,7 @@ fun CreateImageScreen(
     val isWorking = jobId != null
     // سکه‌ی ناکافی: لاگین‌کرده، عکس انتخاب‌شده، هدیه‌ی تصویری ندارد و
     // سکه‌اش از قیمت دنیا کمتر است — قبل از تلاش ساخت نشان داده می‌شود.
-    val insufficient = Session.token != null && picked != null && cost > 0 &&
+    val insufficient = Session.token != null && picked.isNotEmpty() && cost > 0 &&
         (balance?.free_image ?: 0) <= 0 && (BalanceStore.coins ?: balance?.coins ?: 0) < cost
 
     // اعتبار هدیه‌ی تصویری (نسخه‌ی ۱۲): سرور موقع ثبت، هدیه را پیش از
@@ -347,8 +451,16 @@ fun CreateImageScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME && Session.token != null) {
-                refreshBalance()
+            if (event == Lifecycle.Event.ON_RESUME) {
+                if (Session.token != null) refreshBalance()
+                scope.launch {
+                    try {
+                        multiPhotoEnabled = Api.service.publicSettings()
+                            .world_multi_photo_enabled != "0"
+                        if (!multiPhotoEnabled) picked = picked.take(1)
+                    } catch (_: Exception) {
+                    }
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -385,9 +497,13 @@ fun CreateImageScreen(
         building = true
         scope.launch {
             try {
-                val uri = picked ?: return@launch
-                // v18 (1): تک‌مرحله‌ای — آپلود + ساخت در یک تماس.
-                val created = Api.createGenerationWithImage(uriToFile(context, uri), worldId)
+                if (picked.isEmpty()) return@launch
+                // v18 (1) + v25: تک‌مرحله‌ای — آپلود تا ۴ عکس + ساخت
+                // در یک تماس؛ تک‌عکس همان قرارداد قبلی است.
+                val created = Api.createGenerationWithImages(
+                    picked.map { uriToFile(context, it) },
+                    worldId,
+                )
                 if (hadGiftAtTap) ResultGiftContext.set(created.id)
                 jobId = created.id
                 status = "queued"
@@ -482,7 +598,7 @@ fun CreateImageScreen(
                             )
                             Spacer(modifier = Modifier.height(12.dp))
                             Box(contentAlignment = Alignment.Center) {
-                                picked?.let {
+                                picked.firstOrNull()?.let {
                                     AsyncImage(
                                         model = it,
                                         contentDescription = null,
@@ -521,37 +637,30 @@ fun CreateImageScreen(
                         }
                     }
                 } else {
-                    if (picked == null) {
+                    if (picked.isEmpty()) {
                         Button(
                             onClick = { showPicker = true },
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(50),
                         ) {
-                            Text("تصویر خود را آپلود کنید", fontWeight = FontWeight.Bold)
+                            Text(
+                                if (multiPhotoEnabled) {
+                                    "تصویر خود را آپلود کنید (تا ۴ عکس)"
+                                } else {
+                                    "تصویر خود را آپلود کنید"
+                                },
+                                fontWeight = FontWeight.Bold,
+                            )
                         }
                     } else if (insufficient) {
-                        // حالت سکه‌ی ناکافی (مثل رقیب): بندانگشتی + تغییر تصویر،
+                        // حالت سکه‌ی ناکافی: بندانگشتی‌ها + افزودن عکس،
                         // «سکه کافی نداری» و دکمه‌ی بزرگ «+ افزایش سکه».
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            picked?.let {
-                                AsyncImage(
-                                    model = it,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(56.dp).clip(RoundedCornerShape(20.dp)),
-                                    contentScale = ContentScale.Crop,
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(8.dp))
-                            TextButton(onClick = { showPicker = true }) {
-                                Text("تغییر تصویر", color = Color.White)
-                            }
-                            IconButton(onClick = { picked = null }) {
-                                Icon(Icons.Rounded.Close, contentDescription = null, tint = Color.White)
-                            }
-                        }
+                        PickedWorldPhotos(
+                            picked = picked,
+                            maxPhotos = maxPhotos,
+                            onRemove = { uri -> picked = picked - uri },
+                            onAdd = { showPicker = true },
+                        )
                         Spacer(modifier = Modifier.height(16.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -583,26 +692,13 @@ fun CreateImageScreen(
                             textAlign = TextAlign.Center,
                         )
                     } else {
-                        // ردیف اول: بندانگشتی + «تغییر تصویر» + بستن.
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            AsyncImage(
-                                model = picked,
-                                contentDescription = null,
-                                modifier = Modifier.size(56.dp).clip(RoundedCornerShape(20.dp)),
-                                contentScale = ContentScale.Crop,
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            TextButton(onClick = { showPicker = true }) {
-                                Text("تغییر تصویر", color = Color.White)
-                            }
-                            IconButton(onClick = { picked = null }) {
-                                Icon(Icons.Rounded.Close, contentDescription = null, tint = Color.White)
-                            }
-                            Spacer(modifier = Modifier.weight(1f))
-                        }
+                        // ردیف اول: بندانگشتی‌ها + «افزودن عکس» تا سقف ۴.
+                        PickedWorldPhotos(
+                            picked = picked,
+                            maxPhotos = maxPhotos,
+                            onRemove = { uri -> picked = picked - uri },
+                            onAdd = { showPicker = true },
+                        )
                         Spacer(modifier = Modifier.height(12.dp))
                         // ردیف دوم: دکمه‌ی ساخت تمام‌عرض. پیش از این همه‌ی
                         // این اجزا در یک ردیف بودند و روی گوشی ۳۶۰dp دکمه‌ی
@@ -669,7 +765,11 @@ fun CreateImageScreen(
                 modifier = Modifier.fillMaxWidth().padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Text("انتخاب عکس", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                Text(
+                    if (multiPhotoEnabled) "انتخاب عکس (تا ۴ عکس)" else "انتخاب عکس",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 18.sp,
+                )
                 Spacer(modifier = Modifier.height(20.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(32.dp)) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -677,7 +777,13 @@ fun CreateImageScreen(
                             modifier = Modifier
                                 .size(72.dp)
                                 .background(Color(0xFFE8EEFF), CircleShape)
-                                .clickable { galleryLauncher.launch("image/*") },
+                                .clickable {
+                                    if (multiPhotoEnabled) {
+                                        galleryLauncher.launch("image/*")
+                                    } else {
+                                        singleGalleryLauncher.launch("image/*")
+                                    }
+                                },
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
