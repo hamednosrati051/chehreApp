@@ -17,6 +17,7 @@ import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.util.concurrent.TimeUnit
 import org.json.JSONObject
 import retrofit2.Response
 import retrofit2.Retrofit
@@ -36,6 +37,9 @@ private const val BASE_URL = "https://chehre.inourai.ir/api/v1/"
  *  فرستاده می‌شود (ورود و ثبت توکن دستگاه) از همین ثابت می‌آید تا
  *  با versionCode گریدل (۲۵) یکی بماند. */
 const val APP_VERSION_CODE = 25
+
+/** مهلت نوشتن/خواندن آپلود عکس (ثانیه) — دستور حامد: دو دقیقه. */
+internal const val UPLOAD_TIMEOUT_SECONDS = 120L
 
 data class OtpRequest(val mobile: String, val store: String? = null)
 // v16: store اختیاری است (bazaar/myket)؛ نبودنش یعنی رفتار قدیمی.
@@ -738,9 +742,24 @@ object Api {
         .addInterceptor(authInterceptor)
         .build()
 
+    /** v25 rebuild: فقط درخواست‌های آپلود عکس مهلت دو دقیقه‌ای دارند؛
+     *  بقیه‌ی API با همان مهلت پیش‌فرض قبلی می‌ماند. کلاینت آپلود از
+     *  کلاینت مشترک ساخته می‌شود تا احراز و refresh روی ۴۰۱ حفظ شود. */
+    internal val uploadClient: OkHttpClient = client.newBuilder()
+        .writeTimeout(UPLOAD_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        .readTimeout(UPLOAD_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        .build()
+
     val service: ApiService = Retrofit.Builder()
         .baseUrl(BASE_URL)
         .client(client)
+        .addConverterFactory(GsonConverterFactory.create(gson))
+        .build()
+        .create(ApiService::class.java)
+
+    private val uploadService: ApiService = Retrofit.Builder()
+        .baseUrl(BASE_URL)
+        .client(uploadClient)
         .addConverterFactory(GsonConverterFactory.create(gson))
         .build()
         .create(ApiService::class.java)
@@ -753,34 +772,45 @@ object Api {
     suspend fun uploadFile(file: java.io.File): String {
         val tokenValue = token ?: throw IllegalStateException("login required")
         if (file.length() > UPLOAD_MAX_BYTES) throw RuntimeException("upload_too_big")
-        val body = MultipartBody.Builder()
-            .setType(MultipartBody.FORM)
-            .addFormDataPart(
-                "file",
-                file.name,
-                file.asRequestBody("application/octet-stream".toMediaType()),
-            )
-            .build()
-        val req = Request.Builder()
-            .url("${BASE_URL}uploads")
-            .addHeader("Authorization", "Bearer $tokenValue")
-            .post(body)
-            .build()
         return withContext(Dispatchers.IO) {
-            val resp = client.newCall(req).execute()
-            if (!resp.isSuccessful) {
-                val bodyText = try {
-                    resp.body?.string() ?: ""
-                } catch (_: Exception) {
-                    ""
+            // v25 rebuild: کوچک‌کردن پیش از آپلود + مهلت دو دقیقه‌ای.
+            val prepared = prepareUploadImage(file)
+            try {
+                val body = MultipartBody.Builder()
+                    .setType(MultipartBody.FORM)
+                    .addFormDataPart(
+                        "file",
+                        prepared.file.name,
+                        prepared.file.asRequestBody(
+                            "application/octet-stream".toMediaType(),
+                        ),
+                    )
+                    .build()
+                val req = Request.Builder()
+                    .url("${BASE_URL}uploads")
+                    .addHeader("Authorization", "Bearer $tokenValue")
+                    .post(body)
+                    .build()
+                uploadClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        val bodyText = try {
+                            resp.body?.string() ?: ""
+                        } catch (_: Exception) {
+                            ""
+                        }
+                        if (resp.code == 400 && bodyText.contains("file too large")) {
+                            throw RuntimeException("upload_too_big")
+                        }
+                        if (resp.code == 400) {
+                            throw RuntimeException("upload_conversion")
+                        }
+                        throw RuntimeException("upload_failed")
+                    }
+                    JSONObject(resp.body?.string() ?: "").getString("url")
                 }
-                if (resp.code == 400 && bodyText.contains("file too large")) {
-                    throw RuntimeException("upload_too_big")
-                }
-                if (resp.code == 400) throw RuntimeException("upload_conversion")
-                throw RuntimeException("upload_failed")
+            } finally {
+                prepared.cleanup()
             }
-            JSONObject(resp.body?.string() ?: "").getString("url")
         }
     }
 
@@ -796,7 +826,9 @@ object Api {
     ): GenerationCreated = createGenerationWithImages(listOf(file), worldId)
 
     /** v25: ساخت دنیای چندعکسی در همان تماس تک‌مرحله‌ای؛ حداکثر
-     *  ۴ فایل، هر کدام با نام بخش file. سقف حجم هر فایل مثل قبل. */
+     *  ۴ فایل، هر کدام با نام بخش file. سقف حجم هر فایل مثل قبل.
+     *  v25 rebuild: هر عکس پیش از آپلود کوچک می‌شود و درخواست با
+     *  مهلت دو دقیقه‌ای آپلود می‌رود؛ قرارداد سرور همان قبلی است. */
     suspend fun createGenerationWithImages(
         files: List<java.io.File>,
         worldId: Long,
@@ -806,15 +838,22 @@ object Api {
         if (files.any { it.length() > UPLOAD_MAX_BYTES }) {
             throw RuntimeException("upload_too_big")
         }
-        val parts = files.map { file ->
-            MultipartBody.Part.createFormData(
-                "file",
-                file.name,
-                file.asRequestBody("application/octet-stream".toMediaType()),
-            )
+        val prepared = withContext(Dispatchers.IO) {
+            files.map { prepareUploadImage(it) }
         }
-        val wid = worldId.toString().toRequestBody("text/plain".toMediaType())
-        return service.createGenerationWithImage(parts, wid)
+        try {
+            val parts = prepared.map { item ->
+                MultipartBody.Part.createFormData(
+                    "file",
+                    item.file.name,
+                    item.file.asRequestBody("application/octet-stream".toMediaType()),
+                )
+            }
+            val wid = worldId.toString().toRequestBody("text/plain".toMediaType())
+            return uploadService.createGenerationWithImage(parts, wid)
+        } finally {
+            prepared.forEach { it.cleanup() }
+        }
     }
 }
 
