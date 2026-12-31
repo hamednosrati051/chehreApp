@@ -156,6 +156,24 @@ def _generate_via_chat(model_row, prompt, timeout=None):
 
 _EUROPE_PROXY_URL = "https://proxy.inourai.ir/proxy.php"
 
+# مسیر تولید رایگان Cloudflare (تنظیم ادمین، ۲۰۲۷-۰۱-۰۱):
+# direct = سرور خودمان، europe = هاست اروپا،
+# direct_then_europe = سرور خودمان و اگر خطای مسیر داد هاست اروپا.
+# نبودن تنظیم = رفتار قبلی (اروپا) تا نصب/برگشت بی‌خطر باشد.
+FREE_CLOUDFLARE_ROUTE_KEY = "free_cloudflare_route"
+FREE_CLOUDFLARE_ROUTES = ("direct", "europe", "direct_then_europe")
+
+
+def _free_cloudflare_route():
+    try:
+        from ..models import AppSetting
+
+        row = AppSetting.query.get(FREE_CLOUDFLARE_ROUTE_KEY)
+        value = str(row.value).strip().lower() if row else ""
+    except Exception:
+        return "europe"
+    return value if value in FREE_CLOUDFLARE_ROUTES else "europe"
+
 
 def _edit_via_cloudflare(
     model_row, image_path, prompt, timeout=None, via_europe_proxy=False
@@ -719,15 +737,50 @@ def edit_image(model_row, image_path, prompt, timeout=None, free_generation=Fals
             model_row, prompt, image_path=image_path, timeout=timeout
         )
     if (model_row.provider_type or "") == "cloudflare_workers_ai":
-        # دو شرط مسیر اروپا: تولید رایگان باشد و مدل Cloudflare باشد.
-        # پولی و مدل‌های دیگر (۳۰ و ۲۱) هیچ‌وقت از این مسیر نمی‌روند.
-        return _edit_via_cloudflare(
-            model_row,
-            image_path,
-            prompt,
-            timeout=timeout,
-            via_europe_proxy=bool(free_generation),
-        )
+        # فقط تولید رایگان Cloudflare از تنظیم مسیر پیروی می‌کند؛
+        # پولی و مدل‌های دیگر (۳۰ و ۲۱) دست نمی‌خورند.
+        if not free_generation:
+            return _edit_via_cloudflare(
+                model_row, image_path, prompt, timeout=timeout,
+                via_europe_proxy=False,
+            )
+        route = _free_cloudflare_route()
+        if route == "direct":
+            return _edit_via_cloudflare(
+                model_row, image_path, prompt, timeout=timeout,
+                via_europe_proxy=False,
+            )
+        if route == "europe":
+            return _edit_via_cloudflare(
+                model_row, image_path, prompt, timeout=timeout,
+                via_europe_proxy=True,
+            )
+        # direct_then_europe: اول سرور خودمان؛ فقط خطای مسیر/اتصال
+        # به اروپا می‌رود (کوتا و flagged همان حساب‌اند و مدل بعدی
+        # زنجیره سریع‌تر نجات می‌دهد). مهلت کل حفظ می‌شود: مستقیم
+        # حداکثر ۳۰ ثانیه می‌گیرد تا برای اروپا وقت بماند.
+        import time as _time
+
+        started = _time.monotonic()
+        direct_timeout = timeout
+        if timeout and timeout > 30:
+            direct_timeout = 30
+        try:
+            return _edit_via_cloudflare(
+                model_row, image_path, prompt, timeout=direct_timeout,
+                via_europe_proxy=False,
+            )
+        except requests.RequestException:
+            if timeout:
+                remaining = int(timeout - (_time.monotonic() - started))
+                if remaining < 5:
+                    raise
+            else:
+                remaining = None
+            return _edit_via_cloudflare(
+                model_row, image_path, prompt, timeout=remaining,
+                via_europe_proxy=True,
+            )
     if (model_row.provider_type or "") == "chat_image_edit_gemini":
         return _edit_via_chat(model_row, image_path, prompt, timeout=timeout)
     _, _, model_name = _model_creds(model_row)

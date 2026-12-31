@@ -5787,6 +5787,16 @@ def admin_update_settings():
                 {"error": f"{body['key']} must be an integer between 1 and 5"}
             ), 400
         body["value"] = str(number)
+    if body["key"] == "free_cloudflare_route":
+        # مسیر تولید رایگان Cloudflare: سرور خودمان / هاست اروپا /
+        # سرور خودمان و اگر خطای مسیر داد هاست اروپا.
+        value = str(body["value"]).strip().lower()
+        if value not in ("direct", "europe", "direct_then_europe"):
+            return jsonify(
+                {"error": "free_cloudflare_route must be direct, europe "
+                          "or direct_then_europe"}
+            ), 400
+        body["value"] = value
     if body["key"] == "welcome_packet_text":
         if len(str(body["value"])) > 500:
             return jsonify({"error": "welcome_packet_text is too long"}), 400

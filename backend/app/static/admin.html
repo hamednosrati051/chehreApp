@@ -245,6 +245,12 @@
         <div id="gift-chain"></div>
         <p class="muted">برای اضافه‌کردن، روی یک مدل بزنید (حداکثر ۵ تا):</p>
         <div id="gift-add" style="display:flex; flex-wrap:wrap; gap:6px"></div>
+        <label style="display:block; margin-top:12px">مسیر مدل‌های رایگان: <select id="free-route">
+          <option value="direct">سرور خودمان (مستقیم)</option>
+          <option value="europe">هاست اروپا</option>
+          <option value="direct_then_europe">سرور خودمان، اگر خطا داد هاست اروپا</option>
+        </select></label>
+        <p class="muted">فقط تولید رایگان Cloudflare؛ مدل‌های پولی دست نمی‌خورند.</p>
       </div>
       <button>ذخیره مدل‌ها</button>
     </form>
@@ -908,6 +914,7 @@ async function loadModelRoles(){ const opts = models.filter(m => m.kind === 'ima
     if (gm.prompt_improve_model_id) $('m-improve-model').value = gm.prompt_improve_model_id;
     if (gm.prompt_improve_backup_model_id) $('m-improve-backup').value = gm.prompt_improve_backup_model_id;
     GIFT_KEYS.forEach(k => { if (gm[k]) { const id = +gm[k]; if (!giftChain.includes(id)) giftChain.push(id); } });
+    $('free-route').value = gm.free_cloudflare_route || 'europe';
   } catch(_){}
   renderGiftChain(); }
 let giftChain = [];
@@ -931,6 +938,7 @@ async function saveModelRoles(e){ e.preventDefault(); try {
   for (let i = 0; i < 5; i++) {
     await api('/admin/settings', 'PATCH', {key: GIFT_KEYS[i], value: giftChain[i] != null ? String(giftChain[i]) : ''});
   }
+  await api('/admin/settings', 'PATCH', {key: 'free_cloudflare_route', value: $('free-route').value});
   setMsg('مدل اصلی، مدل پولی دوم، مدل‌های هدیه و مدل‌های بهبود پرامپت ذخیره شد.', true); loadModels();
 } catch(err){ setMsg(err.message); } }
 async function delModel(id){ if(!confirm('مدل ' + id + ' حذف شود؟')) return; try { await api('/admin/models/' + id, 'DELETE'); setMsg('مدل حذف شد.', true); loadModels(); } catch(err){ setMsg(err.message); } }
