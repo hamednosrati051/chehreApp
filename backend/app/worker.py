@@ -75,6 +75,80 @@ _PROPORTION_CUSTOM_STYLIZED_HINTS = (
 )
 
 
+# گزاره‌ی پارامترهای ورودی (دستور حامد ۲۰۲۷-۰۱-۰۱): بررسی همه‌ی
+# ۶۵۱ دنیای فعال نشان داد تعداد نفرات/منع نفر اضافه در ۲۲۴ دنیا کامل
+# نیست و در دنیاهای اخیر هم صریحِ تک‌نفره نیست؛ نمونه‌ی پل چوبی
+# پاییزی (۵۹۸): ورودی یک نفر بود ولی لباس زن+مرد+کودک در پرامپت،
+# مدل را به سه نفر کشاند. در عکس سفارشی هم تعداد/منع نفر اضافه،
+# جنسیت، حجاب و عینک خودکار نبود. راه‌حل بدون ویرایش دستی ۶۵۱
+# پرامپت دیتابیس: یک گزاره‌ی قوی یکسان در اول و آخر پرامپت همه‌ی
+# تولیدهای دارای عکس ورودی (دنیاها + سفارشی)، برگشت‌پذیر و بی‌اثر
+# روی نسخه‌های قبلی اپ. استثناها صریح‌اند تا دنیاهای طراحی‌شده خراب
+# نشوند: همراه/شخصیت/جمعیت پس‌زمینه/تکثیر خود شخصِ صریح در صحنه،
+# درخواست صریح خود کاربر در سفارشی، حجاب مذهبیِ صریح صحنه، و
+# ترمیم عکس (لباس/ترکیب‌بندی اصلی). لباس‌های زن/مرد/کودک «گزینه‌ی
+# شرطی» اعلام می‌شوند، نه نشانه‌ی وجود آن آدم‌ها.
+PARAMETER_GUARD_PREFIX = (
+    "CRITICAL PEOPLE AND IDENTITY PARAMETERS — apply these first, "
+    "before everything below. Count the distinct people across all "
+    "input photos. The output must contain exactly those same "
+    "people, each exactly once: nobody removed, duplicated, merged "
+    "or replaced. If the input photos contain exactly ONE person in "
+    "total, the output must show exactly that one person alone — do "
+    "not add a partner, spouse, parent, child, family member, "
+    "friend, guest, companion or background person. Clothing and "
+    "outfit descriptions for a woman, a man, a girl, a boy or a "
+    "child are CONDITIONAL ALTERNATIVES for whoever is actually "
+    "present in the input; they never mean that such a person "
+    "exists or must be added. Dress only the actual input people, "
+    "appropriately for each person's own age and gender (unless the "
+    "scene is a restoration or explicitly keeps the original "
+    "clothing and composition). Preserve each person's exact "
+    "facial identity separately from their own input photo: same "
+    "face shape, eyes, nose, lips, jawline, skin tone, age and "
+    "gender; do not mix, swap, blend or merge faces, and do not "
+    "change, beautify, reshape or replace any face. Preserve hijab "
+    "and head covering exactly as in the input: if a person wears "
+    "it, keep it; if a person does not wear it, do not add it — "
+    "unless the scene explicitly requires religious head covering "
+    "or the user explicitly requests a change. Keep every face "
+    "clearly visible, with no sunglasses, unless sunglasses are in "
+    "the input photo or explicitly designed in the scene or "
+    "explicitly requested by the user. Use the input photos only "
+    "for face and identity, never for pose, clothing, background "
+    "or head size. The ONLY exception to the exact people count is "
+    "a companion, character, anonymous background crowd, or "
+    "duplicated version of the same person that is EXPLICITLY "
+    "designed in the scene prompt, or additional people the user "
+    "EXPLICITLY requests in a custom prompt: include only that "
+    "designed or requested extra, no other extra foreground "
+    "person, and still include every input person exactly once. "
+    "Designed animals and objects are not people and are "
+    "unaffected. "
+)
+PARAMETER_GUARD_SUFFIX = (
+    " FINAL CHECK before generating: recount the people. The "
+    "output people must be exactly the distinct people from the "
+    "input photos, each once — if the input had one person, the "
+    "output has exactly one person and nobody else, whatever "
+    "clothing alternatives the scene mentions. Remove any added "
+    "partner, family member, friend, guest or background person "
+    "that is not explicitly designed in the scene or explicitly "
+    "requested by the user, and keep every input face, age, "
+    "gender and hijab state unchanged."
+)
+
+
+def apply_parameter_guard(prompt):
+    """گزاره‌ی پارامترها را اول و آخر پرامپت می‌نشاند (فقط تولید
+    دارای عکس ورودی صدا زده می‌شود؛ سفارشیِ بدون عکس دست نمی‌خورد)."""
+    if not prompt:
+        return prompt
+    if prompt.startswith(PARAMETER_GUARD_PREFIX):
+        return prompt
+    return PARAMETER_GUARD_PREFIX + prompt + PARAMETER_GUARD_SUFFIX
+
+
 def apply_proportion_guard(prompt, world=None, custom_text=None):
     """گزاره‌ی تناسب را ابتدای پرامپت می‌نشاند؛ دنیای استایل‌دار و
     درخواست استایل‌دارِ خود کاربر در عکس سفارشی دست‌نخورده می‌مانند."""
@@ -464,6 +538,12 @@ def process_image_job(generation_id):
             prompt = apply_proportion_guard(
                 prompt, world=world, custom_text=gen.user_prompt
             )
+            # گزاره‌ی پارامترهای ورودی اول و آخر پرامپت (۲۰۲۷-۰۱-۰۱):
+            # تعداد دقیق نفرات، منع نفر اضافه، لباس شرطی، چهره/سن/
+            # جنسیت/حجاب/عینک — برای همه‌ی دنیاها و عکس سفارشیِ
+            # دارای عکس؛ سفارشیِ بدون عکس ورودی ندارد و دست نمی‌خورد.
+            if prompt and input_urls:
+                prompt = apply_parameter_guard(prompt)
             if not prompt:
                 raise RuntimeError("no prompt for generation")
             # زنجیره‌ی هدیه یک‌بار حساب می‌شود: هم برای مهلت تلاش اول

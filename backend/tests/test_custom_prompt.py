@@ -470,7 +470,8 @@ def main():
         check("worker with photo calls edit",
               len(calls) == 1 and calls[0][0] == "edit"
               and calls[0][1] == m1.id
-              and calls[0][2].startswith("CRITICAL proportion")
+              and calls[0][2].startswith("CRITICAL PEOPLE")
+              and "CRITICAL proportion" in calls[0][2]
               and "من تو جنگل" in calls[0][2], f"got {calls!r}")
         check("worker with photo downloads input",
               downloads == ["https://fake.local/in.jpg"], f"got {downloads!r}")
@@ -530,8 +531,9 @@ def main():
         check("world gen still uses hidden_prompt",
               len(calls) == 1 and calls[0][0] == "edit"
               and calls[0][1] == m1.id
-              and calls[0][2].startswith("CRITICAL proportion")
-              and calls[0][2].endswith("HIDDEN PROMPT دنیای تست"),
+              and calls[0][2].startswith("CRITICAL PEOPLE")
+              and "CRITICAL proportion" in calls[0][2]
+              and "HIDDEN PROMPT دنیای تست" in calls[0][2],
               f"got {calls!r}")
 
         # --- ۱۷) generate_image: اندپوینت درست برای هر provider ---
