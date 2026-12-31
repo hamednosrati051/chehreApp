@@ -544,6 +544,127 @@ def _cheapestimagen(model_row, prompt, image_path=None, timeout=None):
             except OSError:
                 pass
 
+def _async_generation(model_row, prompt, image_path=None, timeout=None):
+    """Async generation (مثل متیس در نورا): ساخت تسک، پول، دانلود خروجی.
+
+    POST {base_url}/api/v2/generate با
+    {"model": {"name": vendor, "model": name}, "operation": "Imagine",
+     "args": {"prompt": ..., "image_input": url}}
+    و GET {base_url}/api/v2/generate/{id} تا COMPLETED.
+    نام مدل provider به شکل vendor/model است (google/nano-banana-2).
+    برای ویرایش، عکس ورودی اول در {base_url}/api/v1/storage آپلود
+    می‌شود و آدرسش image_input می‌شود — دقیقاً مثل نورا.
+    خروجی همین‌جا دانلود و b64_json برمی‌گردد تا worker بدون تغییر
+    کار کند و لینک موقت provider به کاربر نرسد.
+    """
+    import base64
+    import time
+
+    api_key, base_url, model_name = _model_creds(model_row)
+    if "/" not in (model_name or ""):
+        raise RuntimeError(
+            "async_generation provider_model_name must be vendor/model"
+        )
+    vendor, name = model_name.split("/", 1)
+    headers = {"Authorization": f"Bearer {api_key}"}
+    deadline = time.time() + int(timeout or 150)
+
+    def _remaining(cap=60):
+        left = int(deadline - time.time())
+        if left <= 0:
+            raise RuntimeError("async_generation timeout")
+        return min(cap, left)
+
+    args = {"prompt": prompt}
+    paths = []
+    if image_path:
+        paths = (
+            [p for p in image_path if p]
+            if isinstance(image_path, (list, tuple))
+            else [image_path]
+        )
+    if paths:
+        urls = []
+        for i, path in enumerate(paths):
+            resp = requests.post(
+                f"{base_url}/api/v1/storage",
+                headers=headers,
+                files={
+                    "files": (
+                        f"input{i}.jpg",
+                        _resized_jpeg_bytes(path),
+                        "image/jpeg",
+                    )
+                },
+                timeout=_remaining(),
+            )
+            if resp.status_code >= 400:
+                raise RuntimeError(
+                    f"provider http {resp.status_code}: {resp.text[:500]}"
+                )
+            files = (resp.json() or {}).get("files") or []
+            url = files[0].get("url") if files else None
+            if not url:
+                raise RuntimeError("unexpected async_generation upload response")
+            urls.append(url)
+        # تک‌عکس دقیقاً مثل نورا رشته است؛ چندعکس فهرست می‌رود و اگر
+        # provider نپذیرفت خطا می‌دهد تا worker سراغ fallback برود —
+        # عکس اضافه هرگز بی‌صدا حذف نمی‌شود.
+        args["image_input"] = urls[0] if len(urls) == 1 else urls
+
+    resp = requests.post(
+        f"{base_url}/api/v2/generate",
+        headers={**headers, "Content-Type": "application/json"},
+        json={
+            "model": {"name": vendor, "model": name},
+            "operation": "Imagine",
+            "args": args,
+        },
+        timeout=_remaining(),
+    )
+    if resp.status_code >= 400:
+        raise RuntimeError(
+            f"provider http {resp.status_code}: {resp.text[:500]}"
+        )
+    task_id = (resp.json() or {}).get("id")
+    if not task_id:
+        raise RuntimeError("unexpected async_generation response")
+
+    while time.time() < deadline:
+        time.sleep(5)
+        r = requests.get(
+            f"{base_url}/api/v2/generate/{task_id}",
+            headers=headers,
+            timeout=_remaining(30),
+        )
+        if r.status_code >= 400:
+            raise RuntimeError(
+                f"provider http {r.status_code}: {r.text[:500]}"
+            )
+        payload = r.json() or {}
+        status = str(payload.get("status") or "").upper()
+        if status == "COMPLETED":
+            generations = payload.get("generations") or []
+            url = generations[0].get("url") if generations else None
+            if not url:
+                raise RuntimeError("unexpected async_generation result")
+            out = requests.get(url, timeout=_remaining())
+            if out.status_code >= 400 or not out.content:
+                raise RuntimeError(
+                    f"async_generation output http {out.status_code}"
+                )
+            result = {
+                "b64_json": base64.b64encode(out.content).decode("ascii")
+            }
+            if payload.get("usage"):
+                result["usage"] = payload["usage"]
+            return result
+        if status in ("ERROR", "CANCELLED", "FAILED"):
+            raise RuntimeError(
+                f"async_generation failed: {payload.get('error')}"[:500]
+            )
+    raise RuntimeError("async_generation timeout")
+
 
 def edit_image(model_row, image_path, prompt, timeout=None, free_generation=False):
     """سلفی + پرامپت مخفی دنیا → تصویر سبک‌دار.
@@ -558,6 +679,10 @@ def edit_image(model_row, image_path, prompt, timeout=None, free_generation=Fals
         )
     if (model_row.provider_type or "") == "bananaai":
         return _banana(model_row, prompt, image_path=image_path, timeout=timeout)
+    if (model_row.provider_type or "") == "async_generation":
+        return _async_generation(
+            model_row, prompt, image_path=image_path, timeout=timeout
+        )
     if (model_row.provider_type or "") == "cloudflare_workers_ai":
         # دو شرط مسیر اروپا: تولید رایگان باشد و مدل Cloudflare باشد.
         # پولی و مدل‌های دیگر (۳۰ و ۲۱) هیچ‌وقت از این مسیر نمی‌روند.
@@ -599,6 +724,8 @@ def generate_image(model_row, prompt, timeout=None):
         return _cheapestimagen(model_row, prompt, timeout=timeout)
     if ptype == "bananaai":
         return _banana(model_row, prompt, timeout=timeout)
+    if ptype == "async_generation":
+        return _async_generation(model_row, prompt, timeout=timeout)
     if ptype == "chat_image_edit_gemini":
         return _generate_via_chat(model_row, prompt, timeout=timeout)
     if ptype == "cloudflare_workers_ai":
