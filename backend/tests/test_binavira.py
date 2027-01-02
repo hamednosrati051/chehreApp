@@ -47,7 +47,7 @@ def test_direct_multi_image():
     files = post.call_args.kwargs["files"]
     assert [f[0] for f in files] == ["images", "images"]
     data = post.call_args.kwargs["data"]
-    assert data["user_message"] == "hello"
+    assert data["user_message"].endswith("hello") and "attached reference" in data["user_message"]
     assert data["aspect_ratio"] == "1:1" and data["source"] == "chehresaz"
 
 

@@ -748,7 +748,13 @@ def _binavira(model_row, prompt, image_path=None, timeout=None):
         raise RuntimeError("binavira requires an input image")
     api_key, base_url, _ = _model_creds(model_row)
     root = base_url.rstrip("/")
-    for suffix in ("/api/v1", "/api", "/v1"):
+    for suffix in (
+        "/api/image-to-image",
+        "/api/image",
+        "/api/v1",
+        "/api",
+        "/v1",
+    ):
         if root.endswith(suffix):
             root = root[: -len(suffix)]
             break
@@ -761,7 +767,14 @@ def _binavira(model_row, prompt, image_path=None, timeout=None):
             raise RuntimeError("binavira timeout")
         return min(cap, left)
 
-    text = str(prompt or "")
+    # دستور صریح اول پیام: عکس(های) پیوست مرجع اصلی‌اند تا provider
+    # آن‌ها را نادیده نگیرد و چهره‌ی همان شخص حفظ شود.
+    text = (
+        "Edit the attached reference image(s). The person in the output "
+        "must be the exact same person from the attached image(s): keep "
+        "their exact face, identity, age and gender. Do not invent a "
+        "different person.\n\n" + str(prompt or "")
+    )
     if len(text) > 5000:
         # سقف provider؛ سر و ته پرامپت (بند پارامتر و بازبینی نهایی)
         # حفظ می‌شود و از وسط بریده می‌شود.
