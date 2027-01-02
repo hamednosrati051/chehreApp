@@ -767,33 +767,9 @@ def _binavira(model_row, prompt, image_path=None, timeout=None):
             raise RuntimeError("binavira timeout")
         return min(cap, left)
 
-    # پرامپت کوتاه و مستقیم فقط برای Binavira: بندهای طولانی پارامتر و
-    # تناسب که ورکر اضافه می‌کند حذف می‌شوند تا عکس مرجع گم نشود؛
-    # فقط دستور صریح حفظ چهره و بخش اصلی صحنه می‌ماند (سقف ۱۵۰۰).
-    scene = str(prompt or "")
-    scene = scene.split(" FINAL CHECK before generating:")[0]
-    _prop = scene.find("CRITICAL proportion and framing rule")
-    if _prop >= 0:
-        _scene_at = scene.find("Scene: ", _prop)
-        if _scene_at >= 0:
-            scene = scene[_scene_at + len("Scene: "):]
-    elif scene.startswith("CRITICAL PEOPLE AND IDENTITY PARAMETERS"):
-        _end = "Designed animals and objects are not people and are unaffected. "
-        _at = scene.find(_end)
-        if _at >= 0:
-            scene = scene[_at + len(_end):]
-    scene = " ".join(scene.split())
-    text = (
-        "Edit the attached reference photo. Keep the exact same "
-        "person or people from the attached photo: same face, "
-        "identity, age, gender and hijab state. Do not invent, "
-        "replace or add another person. Natural head-to-body "
-        "proportions. Scene: " + scene
-    )
-    if len(text) > 1500:
-        text = text[:1500].rsplit(" ", 1)[0]
-    # عکس‌ها فایل واقعی multipart در فیلد images می‌روند (حالت blob
-    # با خطای ۴۰۰ «حداقل یک تصویر بارگذاری کنید» رد شد).
+    # نسخه اول آداپتر: پرامپت کامل بدون کوتاه‌سازی و بدون حذف بندها،
+    # فقط با سقف ۵۰۰۰ کاراکتر مستندات Binavira.
+    text = str(prompt or "")[:5000]
     files = [
         (
             "images",
@@ -805,7 +781,7 @@ def _binavira(model_row, prompt, image_path=None, timeout=None):
     data = [
         ("user_message", text),
         ("aspect_ratio", "1:1"),
-        ("source", "web"),
+        ("source", "chehresaz"),
     ]
     resp = requests.post(
         f"{root}/api/image",

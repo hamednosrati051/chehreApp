@@ -52,8 +52,8 @@ def test_direct_multi_image_all_sent():
                for name, body, mime in images)
     data = dict(post.call_args.kwargs["data"])
     assert "images" not in data
-    assert data["user_message"].endswith("hello") and "attached reference" in data["user_message"]
-    assert data["aspect_ratio"] == "1:1" and data["source"] == "web"
+    assert data["user_message"] == "hello"
+    assert data["aspect_ratio"] == "1:1" and data["source"] == "chehresaz"
 
 
 def test_processing_poll():
@@ -102,7 +102,7 @@ def test_no_input_raises_for_fallback():
 def test_prompt_cap_and_hostname_detection():
     long_prompt = ("CRITICAL PEOPLE AND IDENTITY PARAMETERS blah. "
                    "CRITICAL proportion and framing rule blah Scene: "
-                   + "A" * 3000 + " FINAL CHECK before generating: blah")
+                   + "A" * 6000 + " FINAL CHECK before generating: blah")
     posts = [_resp(payload={"response": "https://binavira.ir/files/x.png",
                             "image_id": "abc"})]
     model = _model(ptype="openai_compat", base="https://binavira.ir/api")
@@ -113,9 +113,9 @@ def test_prompt_cap_and_hostname_detection():
         img.edit_image(model, "a.jpg", long_prompt, timeout=60)
     assert post.call_args[0][0] == "https://binavira.ir/api/image"
     sent = dict(post.call_args.kwargs["data"])["user_message"]
-    assert "CRITICAL" not in sent and "FINAL CHECK" not in sent
-    assert "exact same" in sent
-    assert len(sent) <= 1500
+    assert sent == long_prompt[:5000]
+    assert "CRITICAL" in sent
+    assert len(sent) == 5000
 
 
 if __name__ == "__main__":
