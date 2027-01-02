@@ -44,12 +44,14 @@ def test_direct_multi_image_all_sent():
     assert base64.b64decode(out["b64_json"]) == b"PNGDATA"
     url = post.call_args[0][0]
     assert url == "https://binavira.ir/api/image", url
-    assert "files" not in post.call_args.kwargs
-    pairs = post.call_args.kwargs["data"]
-    images = [v for k, v in pairs if k == "images"]
+    files = post.call_args.kwargs["files"]
+    images = [v for k, v in files if k == "images"]
     assert len(images) == 3
-    assert all(v.startswith("data:image/jpeg;base64,") for v in images)
-    data = dict(pairs)
+    assert all(name.endswith(".jpg") and mime == "image/jpeg"
+               and body.read() == b"jpg"
+               for name, body, mime in images)
+    data = dict(post.call_args.kwargs["data"])
+    assert "images" not in data
     assert data["user_message"].endswith("hello") and "attached reference" in data["user_message"]
     assert data["aspect_ratio"] == "1:1" and data["source"] == "web"
 
