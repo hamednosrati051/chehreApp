@@ -33,7 +33,7 @@ def _resp(status=200, payload=None, content=b""):
     return r
 
 
-def test_direct_multi_image_all_sent():
+def test_queued_max_two_images_sent():
     posts = [_resp(payload={"response": "https://binavira.ir/files/x.png",
                             "image_id": "abc"})]
     with patch.object(img, "_resized_jpeg_bytes", return_value=b"jpg"), \
@@ -43,16 +43,16 @@ def test_direct_multi_image_all_sent():
         out = img.edit_image(_model(), ["a.jpg", "b.jpg", "c.jpg"], "hello", timeout=60)
     assert base64.b64decode(out["b64_json"]) == b"PNGDATA"
     url = post.call_args[0][0]
-    assert url == "https://binavira.ir/api/image", url
+    assert url == "https://binavira.ir/api/image-to-image", url
     files = post.call_args.kwargs["files"]
     images = [v for k, v in files if k == "images"]
-    assert len(images) == 3
+    assert len(images) == 2
     assert all(name.endswith(".jpg") and mime == "image/jpeg"
                and body.read() == b"jpg"
                for name, body, mime in images)
     data = dict(post.call_args.kwargs["data"])
     assert "images" not in data
-    assert data["user_message"] == "hello"
+    assert data["prompt"] == "hello"
     assert data["aspect_ratio"] == "1:1" and data["source"] == "chehresaz"
 
 
@@ -111,15 +111,15 @@ def test_prompt_cap_and_hostname_detection():
          patch.object(img.requests, "get",
                       return_value=_resp(content=b"OUT")):
         img.edit_image(model, "a.jpg", long_prompt, timeout=60)
-    assert post.call_args[0][0] == "https://binavira.ir/api/image"
-    sent = dict(post.call_args.kwargs["data"])["user_message"]
+    assert post.call_args[0][0] == "https://binavira.ir/api/image-to-image"
+    sent = dict(post.call_args.kwargs["data"])["prompt"]
     assert sent == long_prompt[:5000]
     assert "CRITICAL" in sent
     assert len(sent) == 5000
 
 
 if __name__ == "__main__":
-    test_direct_multi_image_all_sent()
+    test_queued_max_two_images_sent()
     test_processing_poll()
     test_error_status_falls_back()
     test_no_input_raises_for_fallback()

@@ -729,10 +729,10 @@ def _is_binavira(model_row):
 
 
 def _binavira(model_row, prompt, image_path=None, timeout=None):
-    """Binavira (binavira.ir) ویرایش مستقیم از تصویر.
+    """Binavira (binavira.ir) ویرایش از تصویر، حالت صف.
 
-    POST {root}/api/image با multipart: همه عکس‌های ورودی با فیلد
-    تکراری images، پرامپت در user_message (سقف ۵۰۰۰ کاراکتر)،
+    POST {root}/api/image-to-image با multipart: حداکثر دو عکس
+    ورودی با فیلد تکراری images، پرامپت در prompt (سقف ۵۰۰۰ کاراکتر)،
     aspect_ratio و source. اگر پاسخ processing بود، با
     POST /api/check-image-ready و image_id تا ready=true پول می‌شود
     و image_link دانلود می‌شود. خروجی b64_json است تا worker بدون
@@ -743,7 +743,7 @@ def _binavira(model_row, prompt, image_path=None, timeout=None):
     import io
     import time
 
-    paths = _image_paths(image_path)
+    paths = _image_paths(image_path)[:2]
     if not paths:
         raise RuntimeError("binavira requires an input image")
     api_key, base_url, _ = _model_creds(model_row)
@@ -779,12 +779,12 @@ def _binavira(model_row, prompt, image_path=None, timeout=None):
         for i, p in enumerate(paths)
     ]
     data = [
-        ("user_message", text),
+        ("prompt", text),
         ("aspect_ratio", "1:1"),
         ("source", "chehresaz"),
     ]
     resp = requests.post(
-        f"{root}/api/image",
+        f"{root}/api/image-to-image",
         headers=headers,
         files=files,
         data=data,
