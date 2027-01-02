@@ -806,7 +806,7 @@ def _binavira(model_row, prompt, image_path=None, timeout=None):
         data={
             "prompt": text,
             "aspect_ratio": "1:1",
-            "source": "chehresaz",
+            "source": "web",
         },
         timeout=_remaining(120),
     )
@@ -823,7 +823,8 @@ def _binavira(model_row, prompt, image_path=None, timeout=None):
             raise RuntimeError("unexpected binavira response")
         link = None
         while time.time() < deadline:
-            time.sleep(3)
+            # مستندات Binavira: فاصله پرسیدن وضعیت حدود ۱۰ ثانیه.
+            time.sleep(10)
             r = requests.post(
                 f"{root}/api/check-image-ready",
                 headers={**headers, "Content-Type": "application/json"},

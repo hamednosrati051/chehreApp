@@ -48,7 +48,7 @@ def test_queue_multi_image_capped_at_two():
     assert [f[0] for f in files] == ["images", "images"]
     data = post.call_args.kwargs["data"]
     assert data["prompt"].endswith("hello") and "attached reference" in data["prompt"]
-    assert data["aspect_ratio"] == "1:1" and data["source"] == "chehresaz"
+    assert data["aspect_ratio"] == "1:1" and data["source"] == "web"
 
 
 def test_processing_poll():
