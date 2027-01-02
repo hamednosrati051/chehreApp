@@ -767,18 +767,31 @@ def _binavira(model_row, prompt, image_path=None, timeout=None):
             raise RuntimeError("binavira timeout")
         return min(cap, left)
 
-    # دستور صریح اول پیام: عکس(های) پیوست مرجع اصلی‌اند تا provider
-    # آن‌ها را نادیده نگیرد و چهره‌ی همان شخص حفظ شود.
+    # پرامپت کوتاه و مستقیم فقط برای Binavira: بندهای طولانی پارامتر و
+    # تناسب که ورکر اضافه می‌کند حذف می‌شوند تا عکس مرجع گم نشود؛
+    # فقط دستور صریح حفظ چهره و بخش اصلی صحنه می‌ماند (سقف ۱۵۰۰).
+    scene = str(prompt or "")
+    scene = scene.split(" FINAL CHECK before generating:")[0]
+    _prop = scene.find("CRITICAL proportion and framing rule")
+    if _prop >= 0:
+        _scene_at = scene.find("Scene: ", _prop)
+        if _scene_at >= 0:
+            scene = scene[_scene_at + len("Scene: "):]
+    elif scene.startswith("CRITICAL PEOPLE AND IDENTITY PARAMETERS"):
+        _end = "Designed animals and objects are not people and are unaffected. "
+        _at = scene.find(_end)
+        if _at >= 0:
+            scene = scene[_at + len(_end):]
+    scene = " ".join(scene.split())
     text = (
-        "Edit the attached reference image(s). The person in the output "
-        "must be the exact same person from the attached image(s): keep "
-        "their exact face, identity, age and gender. Do not invent a "
-        "different person.\n\n" + str(prompt or "")
+        "Edit the attached reference photo. Keep the exact same "
+        "person or people from the attached photo: same face, "
+        "identity, age, gender and hijab state. Do not invent, "
+        "replace or add another person. Natural head-to-body "
+        "proportions. Scene: " + scene
     )
-    if len(text) > 5000:
-        # سقف provider؛ سر و ته پرامپت (بند پارامتر و بازبینی نهایی)
-        # حفظ می‌شود و از وسط بریده می‌شود.
-        text = text[:4000] + "\n" + text[-999:]
+    if len(text) > 1500:
+        text = text[:1500].rsplit(" ", 1)[0]
     files = [
         (
             "images",

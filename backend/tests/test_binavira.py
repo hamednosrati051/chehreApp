@@ -95,7 +95,9 @@ def test_no_input_raises_for_fallback():
 
 
 def test_prompt_cap_and_hostname_detection():
-    long_prompt = "A" * 3000 + "B" * 3000
+    long_prompt = ("CRITICAL PEOPLE AND IDENTITY PARAMETERS blah. "
+                   "CRITICAL proportion and framing rule blah Scene: "
+                   + "A" * 3000 + " FINAL CHECK before generating: blah")
     posts = [_resp(payload={"response": "https://binavira.ir/files/x.png",
                             "image_id": "abc"})]
     model = _model(ptype="openai_compat", base="https://binavira.ir/api")
@@ -105,7 +107,10 @@ def test_prompt_cap_and_hostname_detection():
                       return_value=_resp(content=b"OUT")):
         img.edit_image(model, "a.jpg", long_prompt, timeout=60)
     assert post.call_args[0][0] == "https://binavira.ir/api/image-to-image"
-    assert len(post.call_args.kwargs["data"]["prompt"]) <= 5000
+    sent = post.call_args.kwargs["data"]["prompt"]
+    assert "CRITICAL" not in sent and "FINAL CHECK" not in sent
+    assert "exact same" in sent
+    assert len(post.call_args.kwargs["data"]["prompt"]) <= 1500
 
 
 if __name__ == "__main__":
