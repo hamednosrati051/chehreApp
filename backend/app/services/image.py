@@ -836,6 +836,125 @@ def _binavira(model_row, prompt, image_path=None, timeout=None):
     raise RuntimeError(f"binavira output download failed: {last_exc}")
 
 
+def _is_hormouz(model_row):
+    _, base_url, _ = _model_creds(model_row)
+    from urllib.parse import urlparse
+
+    return (urlparse(base_url).hostname or "") in (
+        "hormouz.net", "www.hormouz.net", "api.hormouz.net",
+    )
+
+
+def _hormouz(model_row, prompt, image_path=None, timeout=None):
+    """Hormouz (hormouz.net) مدل‌های تصویر async، طبق مستندات predictions.
+
+    POST {api}/v1/predictions با {"version": "owner/name", "input":
+    {"prompt": ..., "input_images": [data URL, ...], "aspect_ratio":
+    "1:1", "quality": "medium", "number_of_images": 1}} و هدر Bearer؛
+    بعد GET /v1/predictions/{id} هر ۲ ثانیه تا status=succeeded و
+    assets پر شود، و خروجی از assets دانلود و b64_json برگردانده
+    می‌شود تا worker بدون تغییر کار کند. failed/canceled خطا می‌دهد
+    تا worker سراغ مدل جایگزین برود. بدون عکس ورودی هم کار می‌کند
+    (تولید از متن).
+    """
+    import base64
+    import time
+    from urllib.parse import urlparse
+
+    api_key, base_url, model_name = _model_creds(model_row)
+    host = urlparse(base_url).hostname or ""
+    if host in ("hormouz.net", "www.hormouz.net"):
+        api = "https://api.hormouz.net"
+    else:
+        api = base_url.rstrip("/")
+        for suffix in ("/v1/predictions", "/v1", "/api"):
+            if api.endswith(suffix):
+                api = api[: -len(suffix)]
+                break
+    headers = {"Authorization": f"Bearer {api_key}"}
+    deadline = time.time() + int(timeout or 150)
+
+    def _remaining(cap=60):
+        left = int(deadline - time.time())
+        if left <= 0:
+            raise RuntimeError("hormouz timeout")
+        return min(cap, left)
+
+    inp = {
+        "prompt": str(prompt or ""),
+        "aspect_ratio": "1:1",
+        "quality": "medium",
+        "number_of_images": 1,
+    }
+    paths = _image_paths(image_path)
+    if paths:
+        inp["input_images"] = [
+            "data:image/jpeg;base64,"
+            + base64.b64encode(_resized_jpeg_bytes(p)).decode("ascii")
+            for p in paths
+        ]
+    resp = requests.post(
+        f"{api}/v1/predictions",
+        headers={**headers, "Content-Type": "application/json"},
+        json={"version": model_name, "input": inp},
+        timeout=_remaining(60),
+    )
+    if resp.status_code >= 400:
+        raise RuntimeError(f"provider http {resp.status_code}: {resp.text[:500]}")
+    payload = resp.json() or {}
+    pred_id = payload.get("id")
+    if not pred_id:
+        raise RuntimeError("unexpected hormouz response")
+
+    while time.time() < deadline:
+        status = str(payload.get("status") or "").lower()
+        assets = payload.get("assets") or []
+        if status == "succeeded" and assets:
+            asset = assets[0]
+            if isinstance(asset, str):
+                link = asset
+            elif isinstance(asset, dict):
+                link = (
+                    asset.get("url") or asset.get("download_url")
+                    or asset.get("href")
+                )
+                if not link and asset.get("id"):
+                    link = f"{api}/v1/assets/{asset['id']}"
+            else:
+                link = None
+            if not link:
+                raise RuntimeError("unexpected hormouz assets")
+            if link.startswith("/"):
+                link = api + link
+            # توکن فقط به هاست خود هرمز می‌رود، نه لینک خارجی.
+            dl_headers = (
+                headers
+                if (urlparse(link).hostname or "").endswith("hormouz.net")
+                else None
+            )
+            out = requests.get(link, headers=dl_headers, timeout=_remaining())
+            if out.status_code >= 400 or not out.content:
+                raise RuntimeError(f"hormouz output http {out.status_code}")
+            result = {"b64_json": base64.b64encode(out.content).decode("ascii")}
+            if payload.get("usage"):
+                result["usage"] = payload["usage"]
+            return result
+        if status in ("failed", "canceled", "cancelled", "error"):
+            raise RuntimeError(
+                f"hormouz failed: {payload.get('error')}"[:500]
+            )
+        time.sleep(2)
+        r = requests.get(
+            f"{api}/v1/predictions/{pred_id}",
+            headers=headers,
+            timeout=_remaining(30),
+        )
+        if r.status_code >= 400:
+            raise RuntimeError(f"provider http {r.status_code}: {r.text[:500]}")
+        payload = r.json() or {}
+    raise RuntimeError("hormouz timeout")
+
+
 def edit_image(model_row, image_path, prompt, timeout=None, free_generation=False):
     """سلفی + پرامپت مخفی دنیا → تصویر سبک‌دار.
 
@@ -851,6 +970,8 @@ def edit_image(model_row, image_path, prompt, timeout=None, free_generation=Fals
         return _banana(model_row, prompt, image_path=image_path, timeout=timeout)
     if _is_binavira(model_row):
         return _binavira(model_row, prompt, image_path=image_path, timeout=timeout)
+    if _is_hormouz(model_row):
+        return _hormouz(model_row, prompt, image_path=image_path, timeout=timeout)
     if (model_row.provider_type or "") == "async_generation":
         return _async_generation(
             model_row, prompt, image_path=image_path, timeout=timeout
@@ -955,6 +1076,8 @@ def generate_image(model_row, prompt, timeout=None):
     if _is_binavira(model_row):
         # images الزامی است؛ بدون عکس ورودی خطا تا جایگزین اجرا شود.
         return _binavira(model_row, prompt, timeout=timeout)
+    if _is_hormouz(model_row):
+        return _hormouz(model_row, prompt, timeout=timeout)
     if ptype == "async_generation":
         return _async_generation(model_row, prompt, timeout=timeout)
     if ptype == "chat_image_edit_gemini":
