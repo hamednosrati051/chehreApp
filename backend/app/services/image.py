@@ -792,22 +792,25 @@ def _binavira(model_row, prompt, image_path=None, timeout=None):
     )
     if len(text) > 1500:
         text = text[:1500].rsplit(" ", 1)[0]
-    files = [
+    # حالت blob به درخواست حامد برای تست: عکس ورودی به‌صورت
+    # data URI base64 در همان فیلد images فرستاده می‌شود.
+    data = [
         (
             "images",
-            (f"input{i}.jpg", io.BytesIO(_resized_jpeg_bytes(p)), "image/jpeg"),
+            "data:image/jpeg;base64,"
+            + base64.b64encode(_resized_jpeg_bytes(p)).decode(),
         )
-        for i, p in enumerate(paths)
+        for p in paths
+    ]
+    data += [
+        ("user_message", text),
+        ("aspect_ratio", "1:1"),
+        ("source", "web"),
     ]
     resp = requests.post(
         f"{root}/api/image",
         headers=headers,
-        files=files,
-        data={
-            "user_message": text,
-            "aspect_ratio": "1:1",
-            "source": "web",
-        },
+        data=data,
         timeout=_remaining(120),
     )
     if resp.status_code >= 400:

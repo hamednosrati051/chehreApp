@@ -44,9 +44,12 @@ def test_direct_multi_image_all_sent():
     assert base64.b64decode(out["b64_json"]) == b"PNGDATA"
     url = post.call_args[0][0]
     assert url == "https://binavira.ir/api/image", url
-    files = post.call_args.kwargs["files"]
-    assert [f[0] for f in files] == ["images", "images", "images"]
-    data = post.call_args.kwargs["data"]
+    assert "files" not in post.call_args.kwargs
+    pairs = post.call_args.kwargs["data"]
+    images = [v for k, v in pairs if k == "images"]
+    assert len(images) == 3
+    assert all(v.startswith("data:image/jpeg;base64,") for v in images)
+    data = dict(pairs)
     assert data["user_message"].endswith("hello") and "attached reference" in data["user_message"]
     assert data["aspect_ratio"] == "1:1" and data["source"] == "web"
 
@@ -107,10 +110,10 @@ def test_prompt_cap_and_hostname_detection():
                       return_value=_resp(content=b"OUT")):
         img.edit_image(model, "a.jpg", long_prompt, timeout=60)
     assert post.call_args[0][0] == "https://binavira.ir/api/image"
-    sent = post.call_args.kwargs["data"]["user_message"]
+    sent = dict(post.call_args.kwargs["data"])["user_message"]
     assert "CRITICAL" not in sent and "FINAL CHECK" not in sent
     assert "exact same" in sent
-    assert len(post.call_args.kwargs["data"]["user_message"]) <= 1500
+    assert len(sent) <= 1500
 
 
 if __name__ == "__main__":
