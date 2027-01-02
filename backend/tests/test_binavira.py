@@ -33,21 +33,21 @@ def _resp(status=200, payload=None, content=b""):
     return r
 
 
-def test_direct_multi_image():
+def test_queue_multi_image_capped_at_two():
     posts = [_resp(payload={"response": "https://binavira.ir/files/x.png",
                             "image_id": "abc"})]
     with patch.object(img, "_resized_jpeg_bytes", return_value=b"jpg"), \
          patch.object(img.requests, "post", side_effect=posts) as post, \
          patch.object(img.requests, "get",
                       return_value=_resp(content=b"PNGDATA")):
-        out = img.edit_image(_model(), ["a.jpg", "b.jpg"], "hello", timeout=60)
+        out = img.edit_image(_model(), ["a.jpg", "b.jpg", "c.jpg"], "hello", timeout=60)
     assert base64.b64decode(out["b64_json"]) == b"PNGDATA"
     url = post.call_args[0][0]
-    assert url == "https://binavira.ir/api/image", url
+    assert url == "https://binavira.ir/api/image-to-image", url
     files = post.call_args.kwargs["files"]
     assert [f[0] for f in files] == ["images", "images"]
     data = post.call_args.kwargs["data"]
-    assert data["user_message"].endswith("hello") and "attached reference" in data["user_message"]
+    assert data["prompt"].endswith("hello") and "attached reference" in data["prompt"]
     assert data["aspect_ratio"] == "1:1" and data["source"] == "chehresaz"
 
 
@@ -104,12 +104,12 @@ def test_prompt_cap_and_hostname_detection():
          patch.object(img.requests, "get",
                       return_value=_resp(content=b"OUT")):
         img.edit_image(model, "a.jpg", long_prompt, timeout=60)
-    assert post.call_args[0][0] == "https://binavira.ir/api/image"
-    assert len(post.call_args.kwargs["data"]["user_message"]) <= 5000
+    assert post.call_args[0][0] == "https://binavira.ir/api/image-to-image"
+    assert len(post.call_args.kwargs["data"]["prompt"]) <= 5000
 
 
 if __name__ == "__main__":
-    test_direct_multi_image()
+    test_queue_multi_image_capped_at_two()
     test_processing_poll()
     test_error_status_falls_back()
     test_no_input_raises_for_fallback()
