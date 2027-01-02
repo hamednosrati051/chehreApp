@@ -769,21 +769,21 @@ def _binavira(model_row, prompt, image_path=None, timeout=None):
     # نسخه اول آداپتر: پرامپت کامل بدون کوتاه‌سازی و بدون حذف بندها،
     # فقط با سقف ۵۰۰۰ کاراکتر مستندات Binavira.
     text = str(prompt or "")[:5000]
-    # حالت blob به درخواست حامد: عکس‌ها base64 در فیلد images.
-    data = [
-        ("images",
-         "data:image/jpeg;base64,"
-         + base64.b64encode(_resized_jpeg_bytes(p)).decode("ascii"))
+    # دقیقاً مثل نمونه مستندات: فایل واقعی عکس در files با فیلد images.
+    files = [
+        ("images", ("photo.jpg", io.BytesIO(_resized_jpeg_bytes(p)),
+                    "image/jpeg"))
         for p in paths
-    ] + [
-        ("prompt", text),
-        ("aspect_ratio", "1:1"),
-        ("source", "chehresaz"),
     ]
     resp = requests.post(
         f"{root}/api/image-to-image",
         headers=headers,
-        data=data,
+        files=files,
+        data={
+            "prompt": text,
+            "aspect_ratio": "1:1",
+            "source": "web",
+        },
         timeout=_remaining(120),
     )
     if resp.status_code >= 400:

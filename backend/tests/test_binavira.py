@@ -44,15 +44,14 @@ def test_queued_max_two_images_sent():
     assert base64.b64decode(out["b64_json"]) == b"PNGDATA"
     url = post.call_args[0][0]
     assert url == "https://binavira.ir/api/image-to-image", url
-    assert "files" not in post.call_args.kwargs
-    pairs = post.call_args.kwargs["data"]
-    images = [v for k, v in pairs if k == "images"]
+    files = post.call_args.kwargs["files"]
+    images = [v for k, v in files if k == "images"]
     assert len(images) == 2
-    assert all(v == "data:image/jpeg;base64,"
-               + base64.b64encode(b"jpg").decode() for v in images)
-    data = dict(pairs)
+    assert all(v[0] == "photo.jpg" and v[1].read() == b"jpg"
+               and v[2] == "image/jpeg" for v in images)
+    data = post.call_args.kwargs["data"]
     assert data["prompt"] == "hello"
-    assert data["aspect_ratio"] == "1:1" and data["source"] == "chehresaz"
+    assert data["aspect_ratio"] == "1:1" and data["source"] == "web"
 
 
 def test_processing_poll():
@@ -111,7 +110,7 @@ def test_prompt_cap_and_hostname_detection():
                       return_value=_resp(content=b"OUT")):
         img.edit_image(model, "a.jpg", long_prompt, timeout=60)
     assert post.call_args[0][0] == "https://binavira.ir/api/image-to-image"
-    sent = dict(post.call_args.kwargs["data"])["prompt"]
+    sent = post.call_args.kwargs["data"]["prompt"]
     assert sent == long_prompt[:5000]
     assert "CRITICAL" in sent
     assert len(sent) == 5000
