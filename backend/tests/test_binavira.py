@@ -44,14 +44,13 @@ def test_queued_max_two_images_sent():
     assert base64.b64decode(out["b64_json"]) == b"PNGDATA"
     url = post.call_args[0][0]
     assert url == "https://binavira.ir/api/image-to-image", url
-    files = post.call_args.kwargs["files"]
-    images = [v for k, v in files if k == "images"]
+    assert "files" not in post.call_args.kwargs
+    pairs = post.call_args.kwargs["data"]
+    images = [v for k, v in pairs if k == "images"]
     assert len(images) == 2
-    assert all(name.endswith(".jpg") and mime == "image/jpeg"
-               and body.read() == b"jpg"
-               for name, body, mime in images)
-    data = dict(post.call_args.kwargs["data"])
-    assert "images" not in data
+    assert all(v == "data:image/jpeg;base64,"
+               + base64.b64encode(b"jpg").decode() for v in images)
+    data = dict(pairs)
     assert data["prompt"] == "hello"
     assert data["aspect_ratio"] == "1:1" and data["source"] == "chehresaz"
 

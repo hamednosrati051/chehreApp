@@ -59,7 +59,6 @@ def _call(model_row, files, data, timeout=None):
     resp = requests.post(
         f"{base_url}/images/edits",
         headers={"Authorization": f"Bearer {api_key}"},
-        files=files,
         data=data,
         timeout=timeout or 300,
     )
@@ -770,15 +769,13 @@ def _binavira(model_row, prompt, image_path=None, timeout=None):
     # نسخه اول آداپتر: پرامپت کامل بدون کوتاه‌سازی و بدون حذف بندها،
     # فقط با سقف ۵۰۰۰ کاراکتر مستندات Binavira.
     text = str(prompt or "")[:5000]
-    files = [
-        (
-            "images",
-            (f"input-{i + 1}.jpg", io.BytesIO(_resized_jpeg_bytes(p)),
-             "image/jpeg"),
-        )
-        for i, p in enumerate(paths)
-    ]
+    # حالت blob به درخواست حامد: عکس‌ها base64 در فیلد images.
     data = [
+        ("images",
+         "data:image/jpeg;base64,"
+         + base64.b64encode(_resized_jpeg_bytes(p)).decode("ascii"))
+        for p in paths
+    ] + [
         ("prompt", text),
         ("aspect_ratio", "1:1"),
         ("source", "chehresaz"),
@@ -786,7 +783,6 @@ def _binavira(model_row, prompt, image_path=None, timeout=None):
     resp = requests.post(
         f"{root}/api/image-to-image",
         headers=headers,
-        files=files,
         data=data,
         timeout=_remaining(120),
     )
