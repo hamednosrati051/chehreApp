@@ -719,6 +719,120 @@ def _async_generation(model_row, prompt, image_path=None, timeout=None):
     raise RuntimeError("async_generation timeout")
 
 
+def _is_binavira(model_row):
+    if (model_row.provider_type or "") == "binavira":
+        return True
+    _, base_url, _ = _model_creds(model_row)
+    from urllib.parse import urlparse
+
+    return (urlparse(base_url).hostname or "") in ("binavira.ir", "www.binavira.ir")
+
+
+def _binavira(model_row, prompt, image_path=None, timeout=None):
+    """Binavira (binavira.ir) ویرایش مستقیم از تصویر، بدون صف.
+
+    POST {root}/api/image با multipart: همه عکس‌های ورودی با فیلد
+    تکراری images، پرامپت در user_message (سقف ۵۰۰۰ کاراکتر)،
+    aspect_ratio و source. اگر پاسخ processing بود، با
+    POST /api/check-image-ready و image_id تا ready=true پول می‌شود
+    و image_link دانلود می‌شود. خروجی b64_json است تا worker بدون
+    تغییر کار کند. بدون عکس ورودی خطا می‌دهد تا worker سراغ مدل
+    جایگزین برود (images در این API الزامی است).
+    """
+    import base64
+    import io
+    import time
+
+    paths = _image_paths(image_path)
+    if not paths:
+        raise RuntimeError("binavira requires an input image")
+    api_key, base_url, _ = _model_creds(model_row)
+    root = base_url.rstrip("/")
+    for suffix in ("/api/v1", "/api", "/v1"):
+        if root.endswith(suffix):
+            root = root[: -len(suffix)]
+            break
+    headers = {"Authorization": f"Bearer {api_key}"}
+    deadline = time.time() + int(timeout or 150)
+
+    def _remaining(cap=60):
+        left = int(deadline - time.time())
+        if left <= 0:
+            raise RuntimeError("binavira timeout")
+        return min(cap, left)
+
+    text = str(prompt or "")
+    if len(text) > 5000:
+        # سقف provider؛ سر و ته پرامپت (بند پارامتر و بازبینی نهایی)
+        # حفظ می‌شود و از وسط بریده می‌شود.
+        text = text[:4000] + "\n" + text[-999:]
+    files = [
+        (
+            "images",
+            (f"input{i}.jpg", io.BytesIO(_resized_jpeg_bytes(p)), "image/jpeg"),
+        )
+        for i, p in enumerate(paths)
+    ]
+    resp = requests.post(
+        f"{root}/api/image",
+        headers=headers,
+        files=files,
+        data={
+            "user_message": text,
+            "aspect_ratio": "1:1",
+            "source": "chehresaz",
+        },
+        timeout=_remaining(120),
+    )
+    if resp.status_code >= 400:
+        raise RuntimeError(f"provider http {resp.status_code}: {resp.text[:500]}")
+    payload = resp.json() or {}
+    image_id = payload.get("image_id")
+    link = payload.get("response") or payload.get("image_link")
+    status = str(payload.get("status") or "").lower()
+    if status == "error":
+        raise RuntimeError(f"binavira failed: {payload.get('message')}"[:500])
+    if status == "processing" or not link:
+        if not image_id:
+            raise RuntimeError("unexpected binavira response")
+        link = None
+        while time.time() < deadline:
+            time.sleep(3)
+            r = requests.post(
+                f"{root}/api/check-image-ready",
+                headers={**headers, "Content-Type": "application/json"},
+                json={"image_id": image_id},
+                timeout=_remaining(30),
+            )
+            if r.status_code >= 400:
+                raise RuntimeError(
+                    f"provider http {r.status_code}: {r.text[:500]}"
+                )
+            check = r.json() or {}
+            check_status = str(check.get("status") or "").lower()
+            if check.get("ready") and check.get("image_link"):
+                link = check["image_link"]
+                break
+            if check_status == "error":
+                raise RuntimeError(
+                    f"binavira failed: {check.get('message')}"[:500]
+                )
+        if not link:
+            raise RuntimeError("binavira timeout")
+    last_exc = None
+    for attempt in range(3):
+        try:
+            out = requests.get(link, timeout=_remaining())
+            if out.status_code >= 400 or not out.content:
+                raise RuntimeError(f"binavira output http {out.status_code}")
+            return {"b64_json": base64.b64encode(out.content).decode("ascii")}
+        except Exception as exc:  # دانلود خروجی؛ تلاش مجدد کوتاه
+            last_exc = exc
+            if attempt < 2:
+                time.sleep(2 * (attempt + 1))
+    raise RuntimeError(f"binavira output download failed: {last_exc}")
+
+
 def edit_image(model_row, image_path, prompt, timeout=None, free_generation=False):
     """سلفی + پرامپت مخفی دنیا → تصویر سبک‌دار.
 
@@ -732,6 +846,8 @@ def edit_image(model_row, image_path, prompt, timeout=None, free_generation=Fals
         )
     if (model_row.provider_type or "") == "bananaai":
         return _banana(model_row, prompt, image_path=image_path, timeout=timeout)
+    if _is_binavira(model_row):
+        return _binavira(model_row, prompt, image_path=image_path, timeout=timeout)
     if (model_row.provider_type or "") == "async_generation":
         return _async_generation(
             model_row, prompt, image_path=image_path, timeout=timeout
@@ -833,6 +949,9 @@ def generate_image(model_row, prompt, timeout=None):
         return _cheapestimagen(model_row, prompt, timeout=timeout)
     if ptype == "bananaai":
         return _banana(model_row, prompt, timeout=timeout)
+    if _is_binavira(model_row):
+        # images الزامی است؛ بدون عکس ورودی خطا تا جایگزین اجرا شود.
+        return _binavira(model_row, prompt, timeout=timeout)
     if ptype == "async_generation":
         return _async_generation(model_row, prompt, timeout=timeout)
     if ptype == "chat_image_edit_gemini":
